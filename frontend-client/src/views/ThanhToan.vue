@@ -15,6 +15,7 @@ import {
 import { formatCurrency } from '@/utils/dinhDang.js'
 import { currentClientUser, isClientLoggedIn } from '@/utils/taiKhoanKhachHang.js'
 import { createBrandedQrDataUrl } from '@/utils/brandedQr.js'
+import { showAppToast } from '@/utils/thongBaoDialog.js'
 import { getShippingConfig, calculateGhnShippingFee, invalidateShippingConfigCache } from '@/services/ghnService.js'
 import SoDiaChiGiaoHang from '@/components/ThanhToan/SoDiaChiGiaoHang.vue'
 import PhuongThucThanhToan from '@/components/ThanhToan/PhuongThucThanhToan.vue'
@@ -808,14 +809,18 @@ const handleConfirmTransferManual = async () => {
       orderSuccess.value = true
       return
     }
-    await api.post('/api/payment/confirm-transfer', {
-      maHoaDon: code,
-      soTien: qrAmount.value || Number(createdOrder.value?.tienSauGiamGia || 0),
-      ghiChu: 'Khách hàng xác nhận đã chuyển khoản VietQR Napas 247'
-    })
+    // Khách không được tự đánh dấu đơn là đã thanh toán (API confirm-transfer chỉ dành cho nhân viên).
+    // Đơn được ghi nhận đã thanh toán khi webhook ngân hàng báo tiền về, khi quét QR demo,
+    // hoặc khi nhân viên cửa hàng xác nhận.
     stopPaymentPolling()
     showVietQrModal.value = false
     orderSuccess.value = true
+    showAppToast(
+      'Đơn hàng đang chờ cửa hàng xác nhận thanh toán. Trạng thái sẽ tự cập nhật khi cửa hàng nhận được tiền.',
+      'info',
+      6000,
+      'Đã ghi nhận yêu cầu'
+    )
   } catch (err) {
     stopPaymentPolling()
     showVietQrModal.value = false

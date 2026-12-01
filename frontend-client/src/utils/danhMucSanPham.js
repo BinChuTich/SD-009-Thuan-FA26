@@ -120,104 +120,15 @@ export async function getProductSalesMap(forceRefresh = false) {
 
 
   try {
-
-    // 1. Thử lấy từ thống kê overview
-
-    const resThongKe = await api.get('/api/thong-ke/overview', {
-
-      params: { fromDate: '2020-01-01', toDate: '2030-12-31' }
-
+    // Backend tự cộng số lượng đã bán theo sản phẩm (chỉ đơn đã xác nhận trở lên, không tính đơn hủy).
+    // Trước đây trang khách tải toàn bộ hóa đơn + gọi API thống kê của admin để tự tính.
+    const res = await api.get('/api/san-pham/da-ban')
+    const data = res.data && typeof res.data === 'object' ? res.data : {}
+    Object.keys(data).forEach(id => {
+      map[id] = Number(data[id] || 0)
     })
-
-    if (resThongKe.data?.products && Array.isArray(resThongKe.data.products)) {
-
-      resThongKe.data.products.forEach(p => {
-
-        if (p.id) {
-
-          map[p.id] = Number(p.soldCount || 0)
-
-        }
-
-      })
-
-    }
-
   } catch (e) {
-
-    // Fallback qua hóa đơn
-
-  }
-
-
-
-  try {
-
-    // 2. Lấy thêm tất cả các hóa đơn đã được xác nhận (trangThai >= 2) để tính số lượng bán thời gian thực
-    // TUYỆT ĐỐI KHÔNG TÍNH: Đơn chờ xác nhận (trangThai === 1) và Đơn đã hủy (trangThai === 6)
-    const resOrders = await api.get('/api/hoa-don')
-
-    const orders = Array.isArray(resOrders.data) ? resOrders.data : (resOrders.data?.value || [])
-
-    
-
-    // Đơn hợp lệ đã bán: Chỉ tính khi nhân viên đã xác nhận đơn trở lên (trangThai >= 2)
-    const validOrders = orders.filter(h => {
-      if (!h || !h.id) return false
-      const st = Number(h.trangThai)
-      return st >= 2 && st !== 6
-    })
-
-    
-
-    // Lấy chi tiết các đơn hợp lệ song song
-
-    const detailPromises = validOrders.map(h => 
-
-      api.get(`/api/hoa-don/${h.id}/chi-tiet`)
-
-        .then(r => Array.isArray(r.data) ? r.data : (r.data?.value || []))
-
-        .catch(() => [])
-
-    )
-
-    const allDetailsList = await Promise.all(detailPromises)
-
-
-
-    // Tính tổng số lượng bán thực tế chính xác theo từng sản phẩm
-
-    const liveMap = {}
-
-    allDetailsList.flat().forEach(d => {
-
-      const spId = d?.idChiTietSanPham?.idSanPham?.id || d?.idSanPham
-
-      const qty = Number(d?.soLuong || 1)
-
-      if (spId) {
-
-        liveMap[spId] = (liveMap[spId] || 0) + qty
-
-      }
-
-    })
-
-
-
-    // Hợp nhất (lấy số lớn nhất giữa liveMap và thống kê để đảm bảo chính xác nhất)
-
-    Object.keys(liveMap).forEach(id => {
-
-      map[id] = Math.max(map[id] || 0, liveMap[id])
-
-    })
-
-  } catch (e) {
-
     console.warn('Lỗi tính lượt bán thực tế:', e)
-
   }
 
 

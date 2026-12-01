@@ -94,20 +94,11 @@ export const fetchNotifications = async () => {
   const list = []
 
   try {
-    const resOrders = await api.get('/api/hoa-don')
+    const resOrders = await api.get('/api/hoa-don/cua-toi')
+    // Backend /cua-toi đã chỉ trả về đơn của tài khoản đang đăng nhập (theo token)
     const allOrders = Array.isArray(resOrders.data) ? resOrders.data : []
-    const userPhone = stored.phone ? String(stored.phone).trim() : ''
-    const userEmail = stored.email ? String(stored.email).trim().toLowerCase() : ''
-    const userId = stored.id
-
-    // Lọc đơn hàng thuộc về chính tài khoản này
     const myOrders = allOrders
-      .filter(o => {
-        if (userId && o.khachHang && o.khachHang.id === userId) return true
-        if (userEmail && o.emailKhachHang && String(o.emailKhachHang).trim().toLowerCase() === userEmail) return true
-        if (userPhone && o.soDienThoaiKhachHang && String(o.soDienThoaiKhachHang).trim() === userPhone) return true
-        return false
-      })
+      .filter(o => o && o.id)
       .sort((a, b) => new Date(b.ngayTao || 0) - new Date(a.ngayTao || 0))
 
     // Chỉ tạo thông báo đặt hàng thành công

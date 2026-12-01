@@ -493,7 +493,7 @@ const loadOrders = async () => {
   // 3. Nếu ĐÃ ĐĂNG NHẬP: Tải và lọc riêng đơn của khách hàng này
   loading.value = true
   try {
-    const res = await api.get('/api/hoa-don')
+    const res = await api.get('/api/hoa-don/cua-toi')
     const list = Array.isArray(res.data) ? res.data : []
     list.sort((a, b) => new Date(b.ngayTao || 0) - new Date(a.ngayTao || 0))
 
@@ -683,7 +683,7 @@ const refreshCurrentDataSilently = async () => {
         orderLogs.value = logs
       }
     } else if (currentClientUser.value) {
-      const res = await api.get('/api/hoa-don')
+      const res = await api.get('/api/hoa-don/cua-toi')
       const list = Array.isArray(res.data) ? res.data : []
       list.sort((a, b) => new Date(b.ngayTao || 0) - new Date(a.ngayTao || 0))
 

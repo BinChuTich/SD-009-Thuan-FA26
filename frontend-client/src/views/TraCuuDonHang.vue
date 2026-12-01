@@ -116,47 +116,21 @@ const handleSearch = async () => {
   try {
     let foundOrder = null
 
-    // 1. Nếu có mã đơn hàng, thử tìm trực tiếp bằng code
-    if (code) {
-      try {
-        const resCode = await api.get(`/api/hoa-don/code/${code}`)
-        if (resCode.data && resCode.data.maHoaDon) {
-          // Nếu người dùng nhập cả SĐT, kiểm tra xem có khớp không
-          if (phone) {
-            const oPhone = (resCode.data.soDienThoaiKhachHang || resCode.data.soDienThoaiHienThi || '').trim()
-            if (oPhone && oPhone !== phone) {
-              errorMsg.value = `Số điện thoại "${phone}" không khớp với mã đơn hàng "${code}". Vui lòng kiểm tra lại!`
-              loading.value = false
-              return
-            }
-          }
-          foundOrder = resCode.data
-        }
-      } catch (e) {
-        // Tiếp tục quét danh sách nếu get theo code 404
-      }
-    }
-
-    // 2. Nếu chưa tìm thấy hoặc chỉ nhập SĐT, quét danh sách đơn hàng
-    if (!foundOrder) {
-      const resAll = await api.get('/api/hoa-don')
-      const list = Array.isArray(resAll.data) ? resAll.data : []
-      // Sắp xếp đơn mới nhất lên đầu
-      list.sort((a, b) => new Date(b.ngayTao || 0) - new Date(a.ngayTao || 0))
-
-      foundOrder = list.find(h => {
-        const hCode = (h.maHoaDon || '').trim().toLowerCase()
-        const hPhone = (h.soDienThoaiKhachHang || h.soDienThoaiHienThi || '').trim()
-
-        if (code && phone) {
-          return hCode === code.toLowerCase() && hPhone === phone
-        } else if (code) {
-          return hCode === code.toLowerCase()
-        } else if (phone) {
-          return hPhone === phone
-        }
-        return false
+    // Backend tự tìm đơn theo mã và/hoặc SĐT, chỉ trả về đúng 1 đơn (không tải toàn bộ hóa đơn về trình duyệt)
+    try {
+      const res = await api.get('/api/hoa-don/tra-cuu', {
+        params: { ma: code || undefined, sdt: phone || undefined }
       })
+      if (res.data && res.data.maHoaDon) {
+        foundOrder = res.data
+      }
+    } catch (e) {
+      if (e.response?.status === 400 && e.response?.data?.message) {
+        errorMsg.value = e.response.data.message
+        loading.value = false
+        return
+      }
+      if (e.response?.status !== 404) throw e
     }
 
     if (foundOrder) {

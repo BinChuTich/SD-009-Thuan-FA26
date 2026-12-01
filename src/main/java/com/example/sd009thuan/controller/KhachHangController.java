@@ -23,16 +23,20 @@ import java.util.concurrent.ConcurrentHashMap;
 import org.springframework.beans.factory.annotation.Autowired;
 import com.example.sd009thuan.service.EmailService;
 import com.example.sd009thuan.entity.KhachHang;
+import com.example.sd009thuan.security.AuthTokenService;
 
 @RestController
 @RequestMapping("/api/khach-hang")
 public class KhachHangController {
     private final KhachHangService service;
     private final ExcelExportService excelExportService;
+    private final AuthTokenService authTokenService;
 
-    public KhachHangController(KhachHangService service, ExcelExportService excelExportService) {
+    public KhachHangController(KhachHangService service, ExcelExportService excelExportService,
+                               AuthTokenService authTokenService) {
         this.service = service;
         this.excelExportService = excelExportService;
+        this.authTokenService = authTokenService;
     }
 
     @GetMapping
@@ -503,7 +507,8 @@ public class KhachHangController {
         return ResponseEntity.ok(Map.of(
                 "success", true,
                 "message", "Đăng nhập thành công!",
-                "customer", service.toResponse(customer)
+                "customer", service.toResponse(customer),
+                "token", authTokenService.issueCustomerToken(customer.getId())
         ));
     }
 
@@ -555,7 +560,8 @@ public class KhachHangController {
             return ResponseEntity.ok(Map.of(
                     "success", true,
                     "message", "Đăng nhập bằng Google thành công!",
-                    "customer", resp
+                    "customer", resp,
+                    "token", authTokenService.issueCustomerToken(resp.id())
             ));
         }
 
@@ -569,7 +575,8 @@ public class KhachHangController {
         return ResponseEntity.ok(Map.of(
                 "success", true,
                 "message", "Đăng nhập bằng Google thành công!",
-                "customer", service.toResponse(customer)
+                "customer", service.toResponse(customer),
+                "token", authTokenService.issueCustomerToken(customer.getId())
         ));
     }
 

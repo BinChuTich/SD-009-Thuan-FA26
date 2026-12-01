@@ -13,6 +13,18 @@ public class WebConfig implements WebMvcConfigurer {
     @Value("${app.upload-dir:uploads}")
     private String uploadDir;
 
+    private final com.example.sd009thuan.security.AuthInterceptor authInterceptor;
+
+    public WebConfig(com.example.sd009thuan.security.AuthInterceptor authInterceptor) {
+        this.authInterceptor = authInterceptor;
+    }
+
+    @Override
+    public void addInterceptors(org.springframework.web.servlet.config.annotation.InterceptorRegistry registry) {
+        // Kiểm tra token và phân quyền cho toàn bộ API (quy tắc nằm trong AuthInterceptor.RULES)
+        registry.addInterceptor(authInterceptor).addPathPatterns("/api/**");
+    }
+
     @Override
     public void addCorsMappings(CorsRegistry registry) {
 

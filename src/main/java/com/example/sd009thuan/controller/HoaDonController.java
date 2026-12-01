@@ -3,6 +3,7 @@ package com.example.sd009thuan.controller;
 import com.example.sd009thuan.dto.HoaDonPosDTO;
 import com.example.sd009thuan.entity.ChiTietHoaDon;
 import com.example.sd009thuan.entity.HoaDon;
+import com.example.sd009thuan.security.AuthUser;
 import com.example.sd009thuan.service.HoaDonService;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
@@ -18,16 +19,95 @@ public class HoaDonController {
 
     private final HoaDonService hoaDonService;
     private final com.example.sd009thuan.repository.HoaDonRepository hoaDonRepository;
+    private final com.example.sd009thuan.repository.LichSuCaLamViecRepository lichSuCaLamViecRepository;
 
-    public HoaDonController(HoaDonService hoaDonService, com.example.sd009thuan.repository.HoaDonRepository hoaDonRepository) {
+    public HoaDonController(HoaDonService hoaDonService,
+                            com.example.sd009thuan.repository.HoaDonRepository hoaDonRepository,
+                            com.example.sd009thuan.repository.LichSuCaLamViecRepository lichSuCaLamViecRepository) {
         this.hoaDonService = hoaDonService;
         this.hoaDonRepository = hoaDonRepository;
+        this.lichSuCaLamViecRepository = lichSuCaLamViecRepository;
+    }
+
+    /**
+     * Nhân viên (NV) phải đang mở ca mới được bán hàng tại quầy. Quản trị viên không bị giới hạn (giống "Chế độ xem" ở frontend).
+     * Kiểm tra ở backend để không thể bỏ qua bằng cách gọi API trực tiếp. Trả về null nếu được phép bán.
+     */
+    private ResponseEntity<Map<String, Object>> requireOpenShift(jakarta.servlet.http.HttpServletRequest request) {
+        AuthUser user = AuthUser.current(request);
+        if (user == null || !user.isStaff() || user.isAdmin()) {
+            return null;
+        }
+        boolean hasOpenShift = lichSuCaLamViecRepository
+                .findTopByNhanVienIdAndTrangThaiOrderByThoiGianMoCaDesc(user.id(), 1)
+                .isPresent();
+        if (hasOpenShift) {
+            return null;
+        }
+        return ResponseEntity.status(org.springframework.http.HttpStatus.FORBIDDEN).body(Map.of(
+                "success", false,
+                "shiftRequired", true,
+                "message", "Bạn chưa mở ca làm việc. Vui lòng mở ca trước khi bán hàng tại quầy!"
+        ));
     }
 
     // Lấy danh sách tất cả hóa đơn
     @GetMapping
     public ResponseEntity<List<HoaDon>> getAll() {
         return ResponseEntity.ok(hoaDonService.getAll());
+    }
+
+    // Đơn hàng của khách hàng đang đăng nhập (lấy id khách từ token, không tin id client gửi lên)
+    @GetMapping("/cua-toi")
+    public ResponseEntity<List<HoaDon>> getMyOrders(jakarta.servlet.http.HttpServletRequest request) {
+        AuthUser user = AuthUser.current(request);
+        if (user == null || !user.isCustomer()) {
+            return ResponseEntity.status(org.springframework.http.HttpStatus.FORBIDDEN).build();
+        }
+        List<HoaDon> myOrders = hoaDonService.getAll().stream()
+                .filter(h -> h.getIdKhachHang() != null && user.id().equals(h.getIdKhachHang().getId()))
+                .sorted(java.util.Comparator.comparing(HoaDon::getNgayTao,
+                        java.util.Comparator.nullsLast(java.util.Comparator.reverseOrder())))
+                .toList();
+        return ResponseEntity.ok(myOrders);
+    }
+
+    // Tra cứu một đơn hàng theo mã đơn và/hoặc số điện thoại (trang Tra cứu đơn hàng, không cần đăng nhập)
+    @GetMapping("/tra-cuu")
+    public ResponseEntity<?> traCuuDonHang(
+            @RequestParam(name = "ma", required = false) String ma,
+            @RequestParam(name = "sdt", required = false) String sdt
+    ) {
+        String code = ma == null ? "" : ma.trim();
+        String phone = sdt == null ? "" : sdt.trim();
+        if (code.isEmpty() && phone.isEmpty()) {
+            return ResponseEntity.badRequest().body(Map.of("message", "Vui lòng nhập Mã đơn hàng hoặc Số điện thoại để tra cứu!"));
+        }
+
+        Optional<HoaDon> found;
+        if (!code.isEmpty()) {
+            found = hoaDonService.getByMaHoaDon(code);
+            if (found.isPresent() && !phone.isEmpty()) {
+                String orderPhone = phoneOf(found.get());
+                if (!orderPhone.isEmpty() && !orderPhone.equals(phone)) {
+                    return ResponseEntity.badRequest().body(Map.of("message",
+                            "Số điện thoại \"" + phone + "\" không khớp với mã đơn hàng \"" + code + "\". Vui lòng kiểm tra lại!"));
+                }
+            }
+        } else {
+            found = hoaDonService.getAll().stream()
+                    .filter(h -> phone.equals(phoneOf(h)))
+                    .max(java.util.Comparator.comparing(HoaDon::getNgayTao,
+                            java.util.Comparator.nullsFirst(java.util.Comparator.naturalOrder())));
+        }
+        return found.<ResponseEntity<?>>map(ResponseEntity::ok)
+                .orElse(ResponseEntity.status(org.springframework.http.HttpStatus.NOT_FOUND)
+                        .body(Map.of("message", "Không tìm thấy đơn hàng nào với thông tin bạn cung cấp.")));
+    }
+
+    private static String phoneOf(HoaDon h) {
+        String phone = h.getSoDienThoaiKhachHang();
+        return phone == null ? "" : phone.trim();
     }
 
     // Lấy mã hóa đơn tiếp theo không trùng lặp
@@ -104,7 +184,9 @@ public class HoaDonController {
 
     // Tạo hóa đơn mới
     @PostMapping
-    public ResponseEntity<HoaDon> create(@RequestBody HoaDon hoaDon) {
+    public ResponseEntity<?> create(@RequestBody HoaDon hoaDon, jakarta.servlet.http.HttpServletRequest request) {
+        ResponseEntity<Map<String, Object>> blocked = requireOpenShift(request);
+        if (blocked != null) return blocked;
         return ResponseEntity.ok(hoaDonService.create(hoaDon));
     }
 
@@ -144,7 +226,10 @@ public class HoaDonController {
 
     // Tạo hóa đơn chờ tại quầy mới
     @PostMapping("/waiting")
-    public ResponseEntity<HoaDon> createWaitingInvoice(@RequestBody(required = false) Map<String, Object> body) {
+    public ResponseEntity<?> createWaitingInvoice(@RequestBody(required = false) Map<String, Object> body,
+                                                  jakarta.servlet.http.HttpServletRequest request) {
+        ResponseEntity<Map<String, Object>> blocked = requireOpenShift(request);
+        if (blocked != null) return blocked;
         Long idNhanVien = null;
         String nguoiTao = null;
         Long idGiaoCa = null;
@@ -168,10 +253,13 @@ public class HoaDonController {
 
     */ // Đồng bộ danh sách sản phẩm trong giỏ hàng của hóa đơn chờ
     @PostMapping("/{id}/sync-cart")
-    public ResponseEntity<List<ChiTietHoaDon>> syncCart(
+    public ResponseEntity<?> syncCart(
             @PathVariable Long id,
-            @RequestBody List<HoaDonPosDTO.ItemChiTietDTO> items
+            @RequestBody List<HoaDonPosDTO.ItemChiTietDTO> items,
+            jakarta.servlet.http.HttpServletRequest request
     ) {
+        ResponseEntity<Map<String, Object>> blocked = requireOpenShift(request);
+        if (blocked != null) return blocked;
         return ResponseEntity.ok(hoaDonService.syncCartToInvoice(id, items));
     }
 
@@ -195,7 +283,9 @@ public class HoaDonController {
 
     // Tạo đơn hàng bán tại quầy (POS) kèm danh sách sản phẩm chi tiết, trừ tồn kho và thanh toán
     @PostMapping("/pos")
-    public ResponseEntity<HoaDon> createPos(@RequestBody HoaDonPosDTO dto) {
+    public ResponseEntity<?> createPos(@RequestBody HoaDonPosDTO dto, jakarta.servlet.http.HttpServletRequest request) {
+        ResponseEntity<Map<String, Object>> blocked = requireOpenShift(request);
+        if (blocked != null) return blocked;
         return ResponseEntity.ok(hoaDonService.createHoaDonPos(dto));
     }
 
@@ -327,7 +417,8 @@ public class HoaDonController {
             @RequestParam(name = "trangThai", required = false)
             Integer paramTrangThai,
             @RequestParam(name = "email", required = false)
-            String paramEmail
+            String paramEmail,
+            jakarta.servlet.http.HttpServletRequest request
     ) {
         OrderStatusUpdateParams params = parseStatusUpdateParams(body, paramTrangThai, paramEmail);
 
@@ -337,6 +428,35 @@ public class HoaDonController {
                             "message",
                             "Trạng thái không được để trống"
                     ));
+        }
+
+        AuthUser user = AuthUser.current(request);
+        if (user != null && user.isStaff()) {
+            // Ghi nhận đúng nhân viên đang đăng nhập, không dùng id nhân viên client tự gửi
+            params.nhanVienId = user.id();
+        } else if (user != null && user.isCustomer()) {
+            // Khách hàng chỉ được hủy đơn của mình khi đơn còn ở trạng thái Chờ xác nhận (1)
+            HoaDon current = hoaDonRepository.findById(id).orElse(null);
+            if (current == null) {
+                return ResponseEntity.notFound().build();
+            }
+            if (params.trangThai != 6 || !Integer.valueOf(1).equals(current.getTrangThai())) {
+                return ResponseEntity.status(org.springframework.http.HttpStatus.FORBIDDEN).body(Map.of(
+                        "message", "Bạn chỉ có thể hủy đơn hàng đang ở trạng thái Chờ xác nhận."
+                ));
+            }
+            params.nhanVienId = null;
+            params.hoanTien = false;
+            params.nguoiThucHien = "Khách hàng online";
+            // Không dùng nhánh dự phòng update(...) bên dưới cho khách hàng
+            try {
+                return ResponseEntity.ok(hoaDonService.updateTrangThai(id, params.trangThai, params.ghiChu,
+                        params.email, null, params.nguoiThucHien, false, params.guiEmail));
+            } catch (Exception e) {
+                return ResponseEntity.badRequest().body(Map.of(
+                        "message", e.getMessage() != null ? e.getMessage() : "Không thể hủy đơn hàng"
+                ));
+            }
         }
 
         try {

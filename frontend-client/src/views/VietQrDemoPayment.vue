@@ -58,16 +58,13 @@ const confirmPayment = async () => {
   processing.value = true
   error.value = ''
   try {
-    if (token.value) {
-      await api.post('/api/payment/demo/confirm', null, { params: { token: token.value } })
-    } else {
-      await api.post('/api/payment/confirm-transfer', {
-        maHoaDon: orderCode.value,
-        soTien: amount.value,
-        ghiChu: 'Xác nhận thanh toán VietQR demo từ điện thoại',
-        phuongThuc: 'Chuyển khoản VietQR'
-      })
+    if (!token.value) {
+      // Chỉ xác nhận được qua phiên demo có token (QR tạo từ trang thanh toán).
+      // API confirm-transfer giờ chỉ dành cho nhân viên cửa hàng.
+      error.value = 'Mã QR demo không hợp lệ hoặc đã hết hạn. Vui lòng tạo lại mã QR từ trang thanh toán.'
+      return
     }
+    await api.post('/api/payment/demo/confirm', null, { params: { token: token.value } })
     paid.value = true
   } catch (e) {
     error.value = e.response?.data?.message || 'Không thể xác nhận thanh toán demo.'

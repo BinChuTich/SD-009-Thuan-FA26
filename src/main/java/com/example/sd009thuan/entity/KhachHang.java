@@ -41,6 +41,8 @@ public class KhachHang {
 
     @Size(max = 255)
     @Column(name = "mat_khau")
+    // Không bao giờ trả mật khẩu ra JSON (hóa đơn nhúng cả nhân viên và khách hàng)
+    @com.fasterxml.jackson.annotation.JsonProperty(access = com.fasterxml.jackson.annotation.JsonProperty.Access.WRITE_ONLY)
     private String matKhau;
 
     @Size(max = 20)

@@ -23,10 +23,28 @@ public class SanPhamController {
 
     private final SanPhamService sanPhamService;
     private final ExcelImportService excelImportService;
+    private final com.example.sd009thuan.repository.ChiTietHoaDonRepository chiTietHoaDonRepository;
 
-    public SanPhamController(SanPhamService sanPhamService, ExcelImportService excelImportService) {
+    public SanPhamController(SanPhamService sanPhamService, ExcelImportService excelImportService,
+                             com.example.sd009thuan.repository.ChiTietHoaDonRepository chiTietHoaDonRepository) {
         this.sanPhamService = sanPhamService;
         this.excelImportService = excelImportService;
+        this.chiTietHoaDonRepository = chiTietHoaDonRepository;
+    }
+
+    /**
+     * Số lượng đã bán theo id sản phẩm (dùng cho trang khách hiển thị "Đã bán").
+     * Chỉ tính đơn đã được xác nhận trở lên (trạng thái >= 2) và không tính đơn đã hủy (6).
+     */
+    @GetMapping("/da-ban")
+    public ResponseEntity<Map<Long, Long>> soLuongDaBan() {
+        Map<Long, Long> result = new java.util.HashMap<>();
+        for (Object[] row : chiTietHoaDonRepository.sumSoldQuantityByProduct()) {
+            if (row[0] instanceof Number productId && row[1] instanceof Number qty) {
+                result.put(productId.longValue(), qty.longValue());
+            }
+        }
+        return ResponseEntity.ok(result);
     }
 
     @GetMapping("/next-code")

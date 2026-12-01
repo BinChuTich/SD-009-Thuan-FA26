@@ -1,7 +1,7 @@
 <script setup>
 import { ref, watch } from 'vue'
 import api from '@/api'
-import { loginClient } from '@/utils/taiKhoanKhachHang.js'
+import { loginClient, setClientToken } from '@/utils/taiKhoanKhachHang.js'
 import { showAppToast } from '@/utils/thongBaoDialog.js'
 
 const props = defineProps({
@@ -384,6 +384,7 @@ const handleLogin = async () => {
         avatarBg: '#0f172a'
       }
 
+      setClientToken(res.data.token)
       loginClient(userData)
       emit('login-success', userData)
       closeModal()
@@ -433,6 +434,17 @@ const handleRegister = async () => {
         email: createdCustomer.email || email,
         maKhachHang: createdCustomer.maKhachHang || '',
         provider: 'local'
+      }
+
+      // Đăng ký xong thì đăng nhập luôn để lấy token từ backend
+      try {
+        const loginRes = await api.post('/api/khach-hang/dang-nhap', {
+          taiKhoan: createdCustomer.email || email,
+          matKhau: pass
+        })
+        setClientToken(loginRes.data?.token)
+      } catch (e) {
+        console.warn('Không lấy được token sau khi đăng ký:', e)
       }
 
       resetRegisterForm()

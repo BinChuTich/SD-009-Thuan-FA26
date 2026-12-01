@@ -205,19 +205,11 @@ function goToLoginPage() {
   router.push('/login')
 }
 
+// Trước đây nút này tự đăng nhập thành Quản trị viên mà không cần mật khẩu.
+// Backend giờ yêu cầu token cấp khi đăng nhập thật, nên chuyển sang màn hình đăng nhập.
 function handleLoginAdmin() {
-  const defaultAdmin = {
-    id: 1,
-    maNhanVien: 'NV001',
-    tenNhanVien: 'Nguyễn Văn Admin',
-    tenTaiKhoan: 'admin',
-    email: 'admin@ffshirt.com',
-    soDienThoai: '0900000001',
-    role: 'Quản trị viên',
-    trangThai: 1
-  }
-  setCurrentUser(defaultAdmin)
   showUserDropdown.value = false
+  router.push('/login')
 }
 
 // ================== QUẢN LÝ POPUP MỞ CA LÀM VIỆC & CHẾ ĐỘ XEM ==================
@@ -4264,7 +4256,9 @@ button, input, select, textarea {
     background: #ffffff !important;
   }
 
-  body * {
+  /* Chỉ ẩn phần còn lại của trang khi đang mở biên bản bàn giao ca.
+     Trước đây quy tắc này áp dụng cho mọi trang nên in hóa đơn bị ra trang trắng. */
+  body:has(#print-receipt-area) * {
     visibility: hidden !important;
   }
 
@@ -4288,7 +4282,7 @@ button, input, select, textarea {
     font-size: 10pt !important;
   }
 
-  .modal-backdrop-clean,
+  body:has(#print-receipt-area) .modal-backdrop-clean,
   .modal-dialog-clean.modal-receipt {
     position: static !important;
     inset: auto !important;
