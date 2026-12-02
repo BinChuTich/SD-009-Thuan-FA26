@@ -1764,14 +1764,23 @@ const fetchProductVariants = async (silent = false) => {
               hasDiscount: Boolean(cItem.hasDiscount),
               discountText: String(cItem.discountText || ''),
               discountCampaignName: String(cItem.discountCampaignName || ''),
-              discountCampaignId: cItem.discountCampaignId ?? null
+              discountCampaignId: cItem.discountCampaignId ?? null,
+              fromCart: true
             }
           }
         }
       }
     }
 
+    // Snapshot lưu theo ID biến thể. Khi reset/nhập lại CSDL, ID cũ bị dùng lại cho bản ghi mới
+    // nên phải so thêm "định danh bản ghi" (mã CTSP + ngày tạo); khác định danh => snapshot cũ là rác.
+    const isStaleSnapshot = (snap, ident) => Boolean(snap) && !snap.fromCart && snap.ident !== ident
+
     productList.value = content.map((item, idx) => {
+      const recordIdent = `${String(item.maChiTietSanPham || '').trim()}|${item.ngayTao || ''}`
+      if (isStaleSnapshot(knownSnapshots[item.id], recordIdent)) delete knownSnapshots[item.id]
+      if (isStaleSnapshot(modifiedSnapshots[item.id], recordIdent)) delete modifiedSnapshots[item.id]
+
       const origPrice = item.giaBan != null ? Number(item.giaBan) : 0
       let salePrice = origPrice
       let hasDiscount = false
@@ -1831,12 +1840,13 @@ const fetchProductVariants = async (silent = false) => {
         hasDiscount: Boolean(hasDiscount),
         discountText: String(discountText || ''),
         discountCampaignName: String(discountCampaignName || ''),
-        discountCampaignId: discountCampaignId
+        discountCampaignId: discountCampaignId,
+        ident: recordIdent
       }
 
       const prevKnown = knownSnapshots[item.id]
       if (prevKnown != null && isVariantSnapshotChanged(prevKnown, currentSnap)) {
-        modifiedSnapshots[item.id] = prevKnown
+        modifiedSnapshots[item.id] = { ...prevKnown, ident: recordIdent, fromCart: false }
       }
       knownSnapshots[item.id] = currentSnap
 
