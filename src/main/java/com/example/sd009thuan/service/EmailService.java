@@ -454,6 +454,113 @@ public class EmailService {
 
     public record AccountEmailDto(String email, String name, String code, String account, String password) {}
 
+    /**
+     * Gửi email thông báo lịch làm việc vừa được phân (phân ca hàng loạt) tới nhân viên.
+     */
+    @Async
+    public void sendShiftAssignmentEmail(String toEmail, String employeeName, String employeeCode,
+                                         String tenCa, String maCa, java.time.LocalTime gioBatDau, java.time.LocalTime gioKetThuc,
+                                         java.util.List<java.time.LocalDate> dates, String ghiChu) {
+        if (toEmail == null || toEmail.isBlank() || dates == null || dates.isEmpty()) {
+            return;
+        }
+        java.util.List<java.time.LocalDate> sorted = dates.stream().sorted().toList();
+        DateTimeFormatter dayFmt = DateTimeFormatter.ofPattern("dd/MM/yyyy");
+        DateTimeFormatter timeFmt = DateTimeFormatter.ofPattern("HH:mm");
+        String[] thu = {"Thứ Hai", "Thứ Ba", "Thứ Tư", "Thứ Năm", "Thứ Sáu", "Thứ Bảy", "Chủ Nhật"};
+        String khungGio = (gioBatDau != null ? timeFmt.format(gioBatDau) : "--:--") + " - "
+                + (gioKetThuc != null ? timeFmt.format(gioKetThuc) : "--:--");
+        String caLabel = escapeHtml(tenCa) + (maCa != null && !maCa.isBlank() ? " (" + escapeHtml(maCa) + ")" : "");
+
+        StringBuilder rows = new StringBuilder();
+        int stt = 1;
+        for (java.time.LocalDate d : sorted) {
+            rows.append("""
+                <tr>
+                    <td style="padding: 8px 10px; border-bottom: 1px solid #f0eae1; text-align: center;">%d</td>
+                    <td style="padding: 8px 10px; border-bottom: 1px solid #f0eae1;">%s</td>
+                    <td style="padding: 8px 10px; border-bottom: 1px solid #f0eae1; font-weight: 600;">%s</td>
+                    <td style="padding: 8px 10px; border-bottom: 1px solid #f0eae1;">%s</td>
+                    <td style="padding: 8px 10px; border-bottom: 1px solid #f0eae1; text-align: center; color: #7b5943; font-weight: 600;">%s</td>
+                </tr>
+            """.formatted(stt++, thu[d.getDayOfWeek().getValue() - 1], dayFmt.format(d), caLabel, khungGio));
+        }
+
+        String ghiChuHtml = (ghiChu != null && !ghiChu.isBlank())
+                ? "<div style=\"margin-top: 14px; font-size: 13px; color: #555555;\"><b style=\"color: #4a3427;\">Ghi chú:</b> " + escapeHtml(ghiChu.trim()) + "</div>"
+                : "";
+
+        String range = sorted.size() == 1
+                ? dayFmt.format(sorted.get(0))
+                : dayFmt.format(sorted.get(0)) + " - " + dayFmt.format(sorted.get(sorted.size() - 1));
+
+        if (mailSender == null) {
+            log.info("==> [EmailService Mock] Thông báo phân ca '{}' ({} ngày) cho nhân viên {} tới {}", tenCa, sorted.size(), employeeCode, toEmail);
+            return;
+        }
+
+        try {
+            MimeMessage message = mailSender.createMimeMessage();
+            MimeMessageHelper helper = new MimeMessageHelper(message, true, "UTF-8");
+            helper.setFrom(senderEmail, "FF T-Shirt");
+            helper.setTo(toEmail.trim());
+            helper.setSubject("[FF T-Shirt] Thông báo lịch làm việc - " + tenCa + " (" + range + ")");
+
+            String html = """
+                <!DOCTYPE html>
+                <html>
+                <head><meta http-equiv="Content-Type" content="text/html; charset=UTF-8" /></head>
+                <body style="margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;">
+                <div style="max-width: 620px; margin: 20px auto; background-color: #ffffff; border: 1px solid #e8e4de; border-radius: 16px; padding: 32px 28px; color: #333333; line-height: 1.6;">
+                    <h2 style="margin: 0 0 12px 0; text-align: center; color: #4a3427; font-size: 20px; font-weight: 700;">Thông báo lịch làm việc</h2>
+                    <p style="margin: 0 0 20px 0; font-size: 14px; color: #555555;">
+                        Xin chào <b>%s</b>%s,<br/>
+                        Bạn vừa được phân công <b>%d</b> ca làm việc. Chi tiết như sau:
+                    </p>
+                    <div style="background-color: #faf7f2; border: 1px solid #f0eae1; border-left: 4px solid #8c6d58; border-radius: 8px; padding: 14px 18px; margin-bottom: 18px; font-size: 14px;">
+                        <div><b style="color: #4a3427;">Ca làm việc:</b> %s</div>
+                        <div><b style="color: #4a3427;">Giờ vào ca:</b> <span style="color: #b91c1c; font-weight: 700;">%s</span></div>
+                        <div><b style="color: #4a3427;">Thời gian:</b> %s</div>
+                    </div>
+                    <table style="width: 100%%; border-collapse: collapse; font-size: 13px;">
+                        <thead>
+                            <tr style="background-color: #f1ebe5; color: #4a3427;">
+                                <th style="padding: 8px 10px; text-align: center;">STT</th>
+                                <th style="padding: 8px 10px; text-align: left;">Thứ</th>
+                                <th style="padding: 8px 10px; text-align: left;">Ngày</th>
+                                <th style="padding: 8px 10px; text-align: left;">Ca</th>
+                                <th style="padding: 8px 10px; text-align: center;">Khung giờ</th>
+                            </tr>
+                        </thead>
+                        <tbody>%s</tbody>
+                    </table>
+                    %s
+                    <p style="margin: 22px 0 0 0; font-size: 13px; color: #666666;">
+                        Vui lòng có mặt đúng giờ. Nếu có thắc mắc hoặc cần đổi ca, hãy liên hệ quản lý cửa hàng.
+                    </p>
+                    <p style="margin: 14px 0 0 0; font-size: 13px; color: #4a3427;">Trân trọng,<br/>Ban quản lý FF T-Shirt</p>
+                </div>
+                </body>
+                </html>
+            """.formatted(
+                    escapeHtml(employeeName != null && !employeeName.isBlank() ? employeeName : "bạn"),
+                    employeeCode != null && !employeeCode.isBlank() ? " (" + escapeHtml(employeeCode) + ")" : "",
+                    sorted.size(),
+                    caLabel,
+                    khungGio,
+                    range,
+                    rows.toString(),
+                    ghiChuHtml
+            );
+
+            helper.setText(html, true);
+            mailSender.send(message);
+            log.info("==> [EmailService] Đã gửi email thông báo phân ca ({} ngày) THÀNH CÔNG tới: {}", sorted.size(), toEmail);
+        } catch (Exception e) {
+            log.error("==> [EmailService Lỗi] Không thể gửi email thông báo phân ca tới {}: {}", toEmail, e.getMessage());
+        }
+    }
+
     @Async
     public void sendBulkAccountInfoEmailsAsync(java.util.List<AccountEmailDto> emailsToSend) {
         if (emailsToSend == null || emailsToSend.isEmpty()) {
