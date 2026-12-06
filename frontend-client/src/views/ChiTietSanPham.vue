@@ -10,7 +10,7 @@ import { formatCurrency } from '@/utils/dinhDang.js'
 
 import { addToCart, setCheckoutItems, cartItems, cartCount, NEUTRAL_PRODUCT_PLACEHOLDER, resolveProductImageUrl } from '@/utils/luuTruGioHang.js'
 
-import { getProductById, MOCK_PRODUCTS_CATALOG, getProductSalesMap, attachSalesCountToProducts } from '@/utils/danhMucSanPham.js'
+import { getProductById, MOCK_PRODUCTS_CATALOG, getProductSalesMap, attachSalesCountToProducts, getMergedProducts } from '@/utils/danhMucSanPham.js'
 
 import ThuVienHinhAnh from '@/components/ChiTietSanPham/ThuVienHinhAnh.vue'
 
@@ -368,13 +368,13 @@ const loadProductData = async (id) => {
 
       const resRelated = await api.get('/api/san-pham', {
 
-        params: { page: 0, size: 6, trangThai: 1 }
+        params: { page: 0, size: 6, trangThai: 1, conHang: true, _ts: Date.now() }
 
       })
 
       const relatedList = resRelated.data?.content || (Array.isArray(resRelated.data) ? resRelated.data : [])
 
-      relatedProducts.value = relatedList.filter(p => p.id != id)
+      relatedProducts.value = getMergedProducts(relatedList).filter(p => p.id != id)
 
       try { await attachSalesCountToProducts(relatedProducts.value) } catch (e) {}
 
@@ -420,6 +420,19 @@ const isProductDiscontinued = computed(() => {
 
   return product.value && product.value.trangThai != null && Number(product.value.trangThai) === 0
 
+})
+
+const totalAvailableStock = computed(() => {
+  if (variants.value.length > 0) {
+    return variants.value
+      .filter(v => Number(v.trangThai ?? 1) === 1)
+      .reduce((sum, v) => sum + Number(v.soLuongTon ?? v.soLuong ?? 0), 0)
+  }
+  return Number(product.value?.tongSoLuong ?? product.value?.soLuongTon ?? 0)
+})
+
+const isProductHiddenOutOfStock = computed(() => {
+  return Boolean(product.value && !isProductDiscontinued.value && totalAvailableStock.value <= 0)
 })
 
 
@@ -1104,6 +1117,20 @@ onUnmounted(() => {
 
 
 
+      <div v-else-if="isProductHiddenOutOfStock" class="product-hidden-wrap">
+        <div class="product-hidden-state">
+          <div class="hidden-state-badge">TẠM HẾT HÀNG</div>
+          <h2>Sản phẩm hiện tạm hết hàng</h2>
+          <p>
+            Sản phẩm này đã được tạm ẩn khỏi cửa hàng do hết tồn kho và sẽ tự động hiển thị lại ngay khi cửa hàng cập nhật thêm hàng.
+          </p>
+          <button type="button" class="btn-back-to-shop" @click="router.push('/cua-hang')">
+            Quay lại cửa hàng
+          </button>
+        </div>
+        <SanPhamLienQuan v-if="relatedProducts.length" :related-products="relatedProducts" />
+      </div>
+
       <div v-else-if="product" class="product-main-view">
 
         <div class="detail-grid-layout">
@@ -1516,6 +1543,67 @@ onUnmounted(() => {
 
 
 <style scoped>
+
+.product-hidden-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 32px;
+}
+
+.product-hidden-state {
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 16px;
+  padding: 56px 24px;
+  text-align: center;
+  max-width: 720px;
+  width: 100%;
+  margin: 16px auto 0;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.04);
+}
+
+.hidden-state-badge {
+  display: inline-block;
+  background: #f1f5f9;
+  color: #496883;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.8px;
+  padding: 6px 14px;
+  border-radius: 999px;
+  margin-bottom: 14px;
+}
+
+.product-hidden-state h2 {
+  margin: 0 0 10px;
+  font-size: 24px;
+  font-weight: 700;
+  color: #1e293b;
+}
+
+.product-hidden-state p {
+  margin: 0 auto 24px;
+  max-width: 520px;
+  font-size: 15px;
+  line-height: 1.6;
+  color: #64748b;
+}
+
+.btn-back-to-shop {
+  background: #496883;
+  color: #ffffff;
+  border: none;
+  border-radius: 10px;
+  padding: 12px 24px;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.2s ease;
+}
+
+.btn-back-to-shop:hover {
+  background: #3b556b;
+}
 
 .product-detail-page {
 

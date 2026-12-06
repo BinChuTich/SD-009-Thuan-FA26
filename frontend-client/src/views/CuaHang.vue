@@ -76,6 +76,7 @@ const loadProducts = async () => {
           page: 0,
           size: 200,
           trangThai: 1,
+          conHang: true,
           _ts: Date.now()
         }
       })
@@ -164,6 +165,9 @@ const loadProducts = async () => {
 
       // Card cửa hàng lấy ảnh trực tiếp từ biến thể hiện tại, không giữ ảnh sản phẩm/màu cũ.
       const activeVars = vars.filter(v => Number(v.trangThai ?? 1) === 1)
+      if (vars.length > 0) {
+        prod.tongSoLuong = activeVars.reduce((sum, v) => sum + Number(v.soLuongTon ?? v.soLuong ?? 0), 0)
+      }
       const representativeVariant = activeVars.find(v => (v.soLuongTon || v.soLuong || 0) > 0 && v.anhDaiDien)
         || activeVars.find(v => v.anhDaiDien)
         || vars.find(v => v.anhDaiDien)
@@ -239,7 +243,7 @@ const loadProducts = async () => {
       await attachSalesCountToProducts(mergedList)
     } catch (e) {}
 
-    products.value = mergedList
+    products.value = mergedList.filter(p => Number(p.tongSoLuong ?? p.soLuongTon ?? 0) > 0)
   } catch (err) {
     console.error('Lỗi tải sản phẩm:', err)
   } finally {

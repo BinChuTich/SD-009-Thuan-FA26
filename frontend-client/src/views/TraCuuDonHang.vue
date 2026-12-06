@@ -438,7 +438,7 @@ const getItemDiscountPercent = (it) => {
 }
 
 const goodsTotal = computed(() => {
-  return actualSubtotal.value + campaignDiscount.value
+  return actualSubtotal.value
 })
 
 const discountAmount = computed(() => {
@@ -922,10 +922,6 @@ onUnmounted(() => {
               <div class="calc-field-row">
                 <span class="calc-label">Tổng tiền hàng</span>
                 <span class="calc-val">{{ formatCurrency(goodsTotal) }}</span>
-              </div>
-              <div v-if="campaignDiscount > 0" class="calc-field-row summary-discount-row">
-                <span class="calc-label">Đợt giảm giá</span>
-                <span class="calc-val text-discount">-{{ formatCurrency(campaignDiscount) }}</span>
               </div>
 
               <!-- Dòng Giảm giá -->

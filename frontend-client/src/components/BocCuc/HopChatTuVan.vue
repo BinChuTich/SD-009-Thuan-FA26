@@ -4,6 +4,7 @@ import { useRouter } from 'vue-router'
 import api from '@/api'
 import { formatCurrency } from '@/utils/dinhDang.js'
 import { resolveProductImageUrl, NEUTRAL_PRODUCT_PLACEHOLDER } from '@/utils/luuTruGioHang.js'
+import { getMergedProducts } from '@/utils/danhMucSanPham.js'
 import { currentClientUser, isClientLoggedIn } from '@/utils/taiKhoanKhachHang.js'
 import ModalDangNhap from '@/components/BocCuc/ModalDangNhap.vue'
 
@@ -217,8 +218,10 @@ const loadFeaturedProducts = async () => {
     }
 
     // 3. Tải danh sách sản phẩm từ backend
-    const res = await api.get('/api/san-pham?page=0&size=50')
-    const list = res.data?.content || res.data || []
+    const res = await api.get('/api/san-pham', {
+      params: { page: 0, size: 50, trangThai: 1, conHang: true, _ts: Date.now() }
+    })
+    const list = getMergedProducts(res.data?.content || res.data || [])
     featuredProducts.value = list
 
     // Lọc các sản phẩm đang có đợt giảm giá thực tế đang hoạt động

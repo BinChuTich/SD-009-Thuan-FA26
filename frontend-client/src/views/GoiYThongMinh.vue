@@ -245,7 +245,7 @@ const reset = () => {
 const loadProducts = async () => {
   loading.value = true
   try {
-    const res = await api.get('/api/san-pham', { params: { page: 0, size: 100, trangThai: 1 } })
+    const res = await api.get('/api/san-pham', { params: { page: 0, size: 100, trangThai: 1, conHang: true, _ts: Date.now() } })
     const list = getMergedProducts(res.data?.content || (Array.isArray(res.data) ? res.data : []))
       .filter(p => Number(p.trangThai ?? 1) === 1)
     await attachSalesCountToProducts(list)

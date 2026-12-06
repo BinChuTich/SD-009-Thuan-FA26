@@ -2966,7 +2966,7 @@ const loadRecommendedProducts = async () => {
 
     const res = await api.get('/api/san-pham', {
 
-      params: { page: 0, size: 8, trangThai: 1 }
+      params: { page: 0, size: 8, trangThai: 1, conHang: true, _ts: Date.now() }
 
     })
 
@@ -2990,7 +2990,7 @@ const loadSampleProductToCart = async () => {
 
   try {
 
-    const res = await api.get('/api/san-pham', { params: { page: 0, size: 5, trangThai: 1 } })
+    const res = await api.get('/api/san-pham', { params: { page: 0, size: 5, trangThai: 1, conHang: true, _ts: Date.now() } })
 
     const list = res.data?.content || (Array.isArray(res.data) ? res.data : [])
 
@@ -3766,15 +3766,7 @@ const formatDate = (dateStr) => {
 
                 <span class="sum-label">Tổng tiền hàng:</span>
 
-                <span class="sum-val font-semibold">{{ formatCurrency(originalSubtotal) }}</span>
-
-              </div>
-
-              <div v-if="campaignDiscount > 0" class="sum-row-item text-discount">
-
-                <span class="sum-label">Giảm giá theo đợt:</span>
-
-                <span class="sum-val font-semibold text-discount">- {{ formatCurrency(campaignDiscount) }}</span>
+                <span class="sum-val font-semibold">{{ formatCurrency(selectedSubtotal) }}</span>
 
               </div>
 
@@ -4693,7 +4685,12 @@ const formatDate = (dateStr) => {
                       <strong class="av-code-text">Mã: {{ appliedVoucher.code }}</strong>
                       <span v-if="getVoucherRankInfo(appliedVoucher.id)" class="av-best-badge">Tốt nhất</span>
                     </div>
-                    <span class="av-disc">Đã giảm -{{ formatCurrency(appliedVoucher.discount) }}</span>
+                    <span class="av-disc">
+                      Đã giảm -{{ formatCurrency(appliedVoucher.discount) }}
+                      <template v-if="appliedVoucher.raw && (Number(appliedVoucher.raw.loaiPhieuGiamGia) === 1 || String(appliedVoucher.raw.loaiPhieuGiamGia) === '%' || String(appliedVoucher.raw.loaiPhieuGiamGia) === 'PHAN_TRAM') && Number(appliedVoucher.raw.giamToiDa || 0) > 0">
+                        • Giảm tối đa {{ formatCurrency(appliedVoucher.raw.giamToiDa) }}
+                      </template>
+                    </span>
                   </div>
                 </div>
                 <button type="button" class="btn-remove-v" @click="handleRemoveVoucher" title="Bỏ áp dụng mã">
@@ -4747,10 +4744,13 @@ const formatDate = (dateStr) => {
                     </div>
 
                     <div class="ticket-name">
-                      {{ Number(v.loaiPhieuGiamGia) === 1 ? `Giảm ${v.giaTriGiamGia}%` : `Giảm ${formatCurrency(v.giaTriGiamGia)}` }}
+                      {{ (Number(v.loaiPhieuGiamGia) === 1 || String(v.loaiPhieuGiamGia) === '%' || String(v.loaiPhieuGiamGia) === 'PHAN_TRAM') ? `Giảm ${v.giaTriGiamGia}%` : `Giảm ${formatCurrency(v.giaTriGiamGia)}` }}
+                      <span v-if="(Number(v.loaiPhieuGiamGia) === 1 || String(v.loaiPhieuGiamGia) === '%' || String(v.loaiPhieuGiamGia) === 'PHAN_TRAM') && v.giamToiDa && Number(v.giamToiDa) > 0">
+                        • Giảm tối đa {{ formatCurrency(v.giamToiDa) }}
+                      </span>
                       <span v-if="v.hoaDonToiThieu && Number(v.hoaDonToiThieu) > 0">
-                      • Đơn từ {{ formatCurrency(v.hoaDonToiThieu) }}
-                    </span>
+                        • Đơn từ {{ formatCurrency(v.hoaDonToiThieu) }}
+                      </span>
                     </div>
 
                     <div class="ticket-hsd" v-if="v.ngayKetThuc">
@@ -4793,18 +4793,7 @@ const formatDate = (dateStr) => {
 
                 <div class="t-line">
                   <span>Tổng tiền hàng ({{ activeCheckoutItems.reduce((acc, it) => acc + (it.quantity || 1), 0) }} sản phẩm)</span>
-                  <strong>{{ formatCurrency(originalSubtotal) }}</strong>
-                </div>
-
-                <div v-if="campaignDiscount > 0" class="t-line discount-highlight">
-                  <span>
-                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#ef4444" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="campaign-tag-svg" style="margin-right: 4px; vertical-align: middle;">
-                      <path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"></path>
-                      <line x1="7" y1="7" x2="7.01" y2="7"></line>
-                    </svg>
-                    Giảm giá theo đợt:
-                  </span>
-                  <strong class="text-discount">-{{ formatCurrency(campaignDiscount) }}</strong>
+                  <strong>{{ formatCurrency(selectedSubtotal) }}</strong>
                 </div>
 
                 <div v-if="voucherDiscount > 0" class="t-line discount-highlight">
@@ -5154,20 +5143,8 @@ const formatDate = (dateStr) => {
 
                 <span>Tổng tiền hàng ({{ activeCheckoutItems.reduce((acc, it) => acc + (it.quantity || 1), 0) }} sản phẩm):</span>
 
-                <strong>{{ formatCurrency(originalSubtotal > 0 ? originalSubtotal : checkoutOriginalSubtotal) }}</strong>
+                <strong>{{ formatCurrency(selectedSubtotal) }}</strong>
 
-              </div>
-
-              <!-- Giảm giá theo đợt -->
-              <div v-if="(campaignDiscount > 0 || checkoutCampaignDiscount > 0)" class="cost-row discount-row campaign-row">
-                <span class="inline-flex-label">
-                  <svg class="campaign-tag-svg" viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="#ef4444" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-                    <path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"></path>
-                    <line x1="7" y1="7" x2="7.01" y2="7"></line>
-                  </svg>
-                  Giảm giá theo đợt:
-                </span>
-                <strong class="text-discount">- {{ formatCurrency(campaignDiscount > 0 ? campaignDiscount : checkoutCampaignDiscount) }}</strong>
               </div>
 
               <!-- Voucher giảm giá -->

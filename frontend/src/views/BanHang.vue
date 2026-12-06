@@ -27,6 +27,7 @@ import { calculateGhnShippingFee, invalidateShippingConfigCache } from '@/servic
 
 
 import { getCurrentUser, isInViewMode } from '@/utils/auth.js'
+import { openCustomerDisplayWindow } from '@/utils/customerDisplay.js'
 import {
   showMobileScannerModal,
   mobileScannerUrl,
@@ -8361,8 +8362,8 @@ const buildCustomerDisplaySnapshot = () => {
     voucherSuggestion,
     changeWarning,
     totalQuantity: items.reduce((sum, item) => sum + item.quantity, 0),
-    subtotal: Number(totalOriginalAmount.value || 0),
-    promotionDiscount: Number(promotionDiscount.value || 0),
+    subtotal: Number(totalAmount.value || 0),
+    promotionDiscount: 0,
     voucherDiscount: Number(voucherDiscount.value || 0),
     shippingFee: Number(shippingFee.value || 0),
     isDelivery: Boolean(invoice.isDelivery),
@@ -8402,18 +8403,37 @@ const publishCustomerDisplayCompletion = ({ invoiceCode, total, customerName, is
   customerDisplayChannel?.postMessage({ type: 'ORDER_COMPLETED', payload })
 }
 
-const openCustomerDisplay = () => {
+let pendingCustomerDisplayGesture = false
+
+function cleanupCustomerDisplayGestureFallback() {
+  if (typeof window !== 'undefined') {
+    window.removeEventListener('pointerdown', retryOpenCustomerDisplayOnGesture, true)
+    window.removeEventListener('keydown', retryOpenCustomerDisplayOnGesture, true)
+  }
+  pendingCustomerDisplayGesture = false
+}
+
+function retryOpenCustomerDisplayOnGesture() {
+  cleanupCustomerDisplayGestureFallback()
   publishCustomerDisplaySnapshot()
-  const displayWindow = window.open(
-      '/man-hinh-khach-hang',
-      'FFTCustomerDisplay',
-      'width=1280,height=800,resizable=yes,scrollbars=no,status=no'
-  )
-  if (!displayWindow) {
-    showToast('Trình duyệt đang chặn cửa sổ mới. Vui lòng cho phép popup để mở màn hình khách hàng.', 'warning')
+  openCustomerDisplayWindow({ focus: true })
+}
+
+const ensureAutoCustomerDisplay = ({ warnIfBlocked = false } = {}) => {
+  publishCustomerDisplaySnapshot()
+  const res = openCustomerDisplayWindow({ focus: true })
+  if (res.blocked) {
+    if (!pendingCustomerDisplayGesture && typeof window !== 'undefined') {
+      pendingCustomerDisplayGesture = true
+      window.addEventListener('pointerdown', retryOpenCustomerDisplayOnGesture, { capture: true, once: true })
+      window.addEventListener('keydown', retryOpenCustomerDisplayOnGesture, { capture: true, once: true })
+    }
+    if (warnIfBlocked) {
+      showToast('Trình duyệt đang chặn tự động mở cửa sổ. Vui lòng bấm vào màn hình hoặc cho phép popup để mở màn hình khách hàng.', 'warning')
+    }
     return
   }
-  displayWindow.focus()
+  cleanupCustomerDisplayGestureFallback()
 }
 
 watch(
@@ -10162,6 +10182,7 @@ onUnmounted(() => {
   stopPaymentPolling()
   stopMobileScannerSync()
   stopDirectCameraScan()
+  cleanupCustomerDisplayGestureFallback()
   customerDisplayChannel?.close()
 
 
@@ -11579,6 +11600,7 @@ watch(showProductModal, (isOpen) => {
 
 
 onMounted(async () => {
+  ensureAutoCustomerDisplay({ warnIfBlocked: true })
 
 
 
@@ -11737,7 +11759,7 @@ onMounted(async () => {
 
 
 
-      <router-link to="/ban-hang" class="crumb-parent">Quản lý bán hàng</router-link>
+      <router-link to="/ban-hang" class="crumb-parent" @click="ensureAutoCustomerDisplay()">Quản lý bán hàng</router-link>
 
 
 
@@ -11750,10 +11772,6 @@ onMounted(async () => {
 
 
     </div>
-      <button type="button" class="btn-customer-display" @click="openCustomerDisplay">
-        <span aria-hidden="true">▣</span>
-        Mở màn hình khách hàng
-      </button>
     </div>
 
 
@@ -13405,12 +13423,7 @@ onMounted(async () => {
 
           <div class="pos-summary-line">
             <span class="line-label">Tổng tiền hàng ({{ totalQuantity }} SP):</span>
-            <span class="line-value font-bold-dark">{{ formatMoney(totalOriginalAmount > 0 ? totalOriginalAmount : totalAmount) }}</span>
-          </div>
-
-          <div v-if="promotionDiscount > 0" class="pos-summary-line discount-line">
-            <span class="line-label">Đợt giảm giá:</span>
-            <span class="line-value text-discount-bold">- {{ formatMoney(promotionDiscount) }}</span>
+            <span class="line-value font-bold-dark">{{ formatMoney(totalAmount) }}</span>
           </div>
 
 
@@ -15260,12 +15273,7 @@ onMounted(async () => {
 
             <div class="cost-row">
               <span>Tổng tiền hàng ({{ totalQuantity }} sản phẩm):</span>
-              <strong>{{ formatMoney(totalOriginalAmount > 0 ? totalOriginalAmount : totalAmount) }}</strong>
-            </div>
-
-            <div v-if="promotionDiscount > 0" class="cost-row discount-row">
-              <span>Đợt giảm giá:</span>
-              <strong class="text-discount">- {{ formatMoney(promotionDiscount) }}</strong>
+              <strong>{{ formatMoney(totalAmount) }}</strong>
             </div>
 
 

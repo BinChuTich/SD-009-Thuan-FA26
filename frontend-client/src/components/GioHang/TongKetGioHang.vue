@@ -85,7 +85,7 @@ const emit = defineEmits([
             type="button"
             class="quick-v-chip"
             @click="emit('applyQuickVoucher', v.maPhieuGiamGia)"
-            :title="`${v.tenPhieuGiamGia || v.maPhieuGiamGia} - ${Number(v.loaiPhieuGiamGia) === 1 ? 'Giảm ' + v.giaTriGiamGia + '%' : 'Giảm ' + formatCurrency(v.giaTriGiamGia)}`"
+            :title="`${v.tenPhieuGiamGia || v.maPhieuGiamGia} - ${Number(v.loaiPhieuGiamGia) === 1 ? 'Giảm ' + v.giaTriGiamGia + '%' + (Number(v.giamToiDa || 0) > 0 ? ' (Giảm tối đa ' + formatCurrency(v.giamToiDa) + ')' : '') : 'Giảm ' + formatCurrency(v.giaTriGiamGia)}`"
           >
             {{ v.maPhieuGiamGia }}
           </button>

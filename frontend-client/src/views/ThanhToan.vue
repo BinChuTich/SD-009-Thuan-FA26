@@ -1343,11 +1343,7 @@ const handleConfirmPlaceOrder = async () => {
                 </div>
                 <div class="cp-row">
                   <span>Tổng tiền hàng:</span>
-                  <span>{{ formatCurrency(checkoutOriginalSubtotal > 0 ? checkoutOriginalSubtotal : checkoutSubtotal) }}</span>
-                </div>
-                <div v-if="promotionDiscount > 0" class="cp-row text-discount">
-                  <span>Đợt giảm giá:</span>
-                  <span>-{{ formatCurrency(promotionDiscount) }}</span>
+                  <span>{{ formatCurrency(checkoutSubtotal) }}</span>
                 </div>
                 <div v-if="voucherDiscount > 0" class="cp-row text-discount">
                   <span>Phiếu giảm giá ({{ appliedVoucher?.code }}):</span>

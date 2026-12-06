@@ -548,7 +548,7 @@
                     <th class="th-payment-method">Hình Thức TT</th>
                     <th class="th-status">Trạng Thái</th>
                     <th class="th-payment">Thanh Toán</th>
-                    <th class="th-price">Thành Tiền</th>
+                    <th class="th-price">Doanh Thu</th>
                     <th class="th-action text-center">Thao Tác</th>
                   </tr>
                 </thead>
@@ -604,7 +604,10 @@
                       </span>
                     </td>
                     <td class="font-bold text-price">
-                      {{ formatCurrency(ord.tienSauGiamGia != null ? ord.tienSauGiamGia : ord.tongTien) }}
+                      <div>{{ formatCurrency(ord.doanhThuThuan != null ? ord.doanhThuThuan : (ord.tienSauGiamGia != null ? ord.tienSauGiamGia : ord.tongTien)) }}</div>
+                      <div v-if="Number(ord.phiVanChuyen || 0) > 0" class="time-sub">
+                        Ship: {{ formatCurrency(ord.phiVanChuyen) }} (không tính DT)
+                      </div>
                     </td>
                     <td class="text-center">
                       <button
@@ -2509,12 +2512,12 @@ const filteredOrdersList = computed(() => {
       const timeB = b.ngayTao ? new Date(b.ngayTao).getTime() : 0
       return (timeA - timeB) || (Number(a.id || 0) - Number(b.id || 0))
     } else if (orderSortBy.value === 'highest_val') {
-      const valA = Number(a.tienSauGiamGia != null ? a.tienSauGiamGia : a.tongTien || 0)
-      const valB = Number(b.tienSauGiamGia != null ? b.tienSauGiamGia : b.tongTien || 0)
+      const valA = Number(a.doanhThuThuan != null ? a.doanhThuThuan : (a.tienSauGiamGia != null ? a.tienSauGiamGia : a.tongTien || 0))
+      const valB = Number(b.doanhThuThuan != null ? b.doanhThuThuan : (b.tienSauGiamGia != null ? b.tienSauGiamGia : b.tongTien || 0))
       return valB - valA
     } else if (orderSortBy.value === 'lowest_val') {
-      const valA = Number(a.tienSauGiamGia != null ? a.tienSauGiamGia : a.tongTien || 0)
-      const valB = Number(b.tienSauGiamGia != null ? b.tienSauGiamGia : b.tongTien || 0)
+      const valA = Number(a.doanhThuThuan != null ? a.doanhThuThuan : (a.tienSauGiamGia != null ? a.tienSauGiamGia : a.tongTien || 0))
+      const valB = Number(b.doanhThuThuan != null ? b.doanhThuThuan : (b.tienSauGiamGia != null ? b.tienSauGiamGia : b.tongTien || 0))
       return valA - valB
     }
     return 0
@@ -3261,7 +3264,7 @@ function exportClientExcelFallback() {
     })
 
     // Sheet Đơn hàng
-    const orderHeader = ['STT', 'Mã đơn hàng', 'Thời gian tạo', 'Khách hàng', 'Số điện thoại', 'Nhân viên', 'Kênh bán', 'Hình thức TT', 'Trạng thái đơn hàng', 'Trạng thái thanh toán', 'Tổng tiền (đ)', 'Thành tiền (đ)']
+    const orderHeader = ['STT', 'Mã đơn hàng', 'Thời gian tạo', 'Khách hàng', 'Số điện thoại', 'Nhân viên', 'Kênh bán', 'Hình thức TT', 'Trạng thái đơn hàng', 'Trạng thái thanh toán', 'Tổng tiền hàng (đ)', 'Phí vận chuyển (đ)', 'Doanh thu trừ ship (đ)']
     const orderRows = [orderHeader]
 
     filteredOrdersList.value.forEach((ord, idx) => {
@@ -3277,7 +3280,8 @@ function exportClientExcelFallback() {
         getOrderStatusText(ord.trangThai),
         Number(ord.trangThaiThanhToan) === 1 ? 'Đã thanh toán' : 'Chưa thanh toán',
         ord.tongTien || 0,
-        ord.tienSauGiamGia != null ? ord.tienSauGiamGia : ord.tongTien || 0
+        ord.phiVanChuyen || 0,
+        ord.doanhThuThuan != null ? ord.doanhThuThuan : (ord.tienSauGiamGia != null ? ord.tienSauGiamGia : ord.tongTien || 0)
       ])
     })
     const wsOrders = XLSX.utils.aoa_to_sheet(orderRows)

@@ -101,6 +101,8 @@ public class ThongKeOverviewDTO {
         private Integer loaiDon;
         private BigDecimal tongTien;
         private BigDecimal tienSauGiamGia;
+        private BigDecimal phiVanChuyen;
+        private BigDecimal doanhThuThuan;
         private String hinhThucThanhToan;
         private Integer trangThai;
         private Integer trangThaiThanhToan;
@@ -126,6 +128,10 @@ public class ThongKeOverviewDTO {
         public void setTongTien(BigDecimal tongTien) { this.tongTien = tongTien; }
         public BigDecimal getTienSauGiamGia() { return tienSauGiamGia; }
         public void setTienSauGiamGia(BigDecimal tienSauGiamGia) { this.tienSauGiamGia = tienSauGiamGia; }
+        public BigDecimal getPhiVanChuyen() { return phiVanChuyen; }
+        public void setPhiVanChuyen(BigDecimal phiVanChuyen) { this.phiVanChuyen = phiVanChuyen; }
+        public BigDecimal getDoanhThuThuan() { return doanhThuThuan; }
+        public void setDoanhThuThuan(BigDecimal doanhThuThuan) { this.doanhThuThuan = doanhThuThuan; }
         public String getHinhThucThanhToan() { return hinhThucThanhToan; }
         public void setHinhThucThanhToan(String hinhThucThanhToan) { this.hinhThucThanhToan = hinhThucThanhToan; }
         public Integer getTrangThai() { return trangThai; }

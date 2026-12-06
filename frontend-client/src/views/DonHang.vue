@@ -1257,11 +1257,7 @@ onUnmounted(() => {
               <div class="video-summary-col-right">
                 <div class="v-sum-row">
                   <span>Tổng tiền hàng</span>
-                  <span>{{ formatCurrency(getOrderOriginalSubtotal(selectedOrder)) }}</span>
-                </div>
-                <div v-if="getOrderCampaignDiscount(selectedOrder) > 0" class="v-sum-row text-green">
-                  <span>Giảm giá theo đợt</span>
-                  <span>- {{ formatCurrency(getOrderCampaignDiscount(selectedOrder)) }}</span>
+                  <span>{{ formatCurrency(getOrderSubtotal(selectedOrder)) }}</span>
                 </div>
                 <div v-if="getOrderDiscount(selectedOrder) > 0" class="v-sum-row text-green">
                   <span>Voucher [{{ selectedOrder.maPhieuGiamGia || selectedOrder.idPhieuGiamGia?.maPhieuGiamGia || 'VOUCHER' }}]</span>
@@ -1402,11 +1398,7 @@ onUnmounted(() => {
                 <div class="panel-box-content">
                   <div class="calc-field-row">
                     <span class="calc-label">Tổng tiền hàng</span>
-                    <span class="calc-val">{{ formatCurrency(getOrderOriginalSubtotal(selectedOrder)) }}</span>
-                  </div>
-                  <div v-if="getOrderCampaignDiscount(selectedOrder) > 0" class="calc-field-row summary-discount-row">
-                    <span class="calc-label">Đợt giảm giá</span>
-                    <span class="calc-val text-discount">-{{ formatCurrency(getOrderCampaignDiscount(selectedOrder)) }}</span>
+                    <span class="calc-val">{{ formatCurrency(getOrderSubtotal(selectedOrder)) }}</span>
                   </div>
 
                   <!-- Dòng Giảm giá -->

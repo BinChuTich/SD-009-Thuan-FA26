@@ -4504,15 +4504,7 @@ onBeforeUnmount(() => {
 
               <span class="s-label">Tổng tiền hàng</span>
 
-              <span class="s-val">{{ formatMoney(invoiceData.summary.totalOriginalPrice || invoiceData.summary.totalProductPrice) }}</span>
-
-            </div>
-
-            <div v-if="invoiceData.summary.promotionDiscount > 0" class="summary-line summary-discount-row">
-
-              <span class="s-label">Đợt giảm giá</span>
-
-              <span class="s-val text-discount">-{{ formatMoney(invoiceData.summary.promotionDiscount) }}</span>
+              <span class="s-val">{{ formatMoney(invoiceData.summary.totalProductPrice) }}</span>
 
             </div>
 
@@ -5515,15 +5507,7 @@ onBeforeUnmount(() => {
 
             <span>Tổng tiền hàng:</span>
 
-            <span class="font-bold">{{ formatMoney(invoiceData.summary.totalOriginalPrice || invoiceData.summary.totalProductPrice) }}</span>
-
-          </div>
-
-          <div v-if="invoiceData.summary.promotionDiscount > 0" class="calc-row discount-row">
-
-            <span>Đợt giảm giá:</span>
-
-            <span class="font-bold text-discount">-{{ formatMoney(invoiceData.summary.promotionDiscount) }}</span>
+            <span class="font-bold">{{ formatMoney(invoiceData.summary.totalProductPrice) }}</span>
 
           </div>
 

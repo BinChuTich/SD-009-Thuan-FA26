@@ -3,6 +3,7 @@ import { ref, onMounted } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import api from '@/api.js'
 import { setCurrentUser, getCurrentUser } from '@/utils/auth'
+import { openCustomerDisplayWindow } from '@/utils/customerDisplay.js'
 
 const router = useRouter()
 const route = useRoute()
@@ -54,14 +55,18 @@ const handleLogin = async () => {
       const loggedUser = setCurrentUser(res.data)
       try { sessionStorage.removeItem('dismissed_mo_ca_' + loggedUser.id); } catch(e) {}
       const redirectUrl = route.query.redirect
+      let targetRoute = '/ban-hang'
 
       if (redirectUrl) {
-        router.push(redirectUrl)
+        targetRoute = String(redirectUrl)
       } else if (loggedUser.maVaiTro === 'ADMIN' || loggedUser.role === 'Quản trị viên') {
-        router.push('/thong-ke')
-      } else {
-        router.push('/ban-hang')
+        targetRoute = '/thong-ke'
       }
+
+      if (targetRoute === '/ban-hang' || targetRoute.startsWith('/ban-hang?') || targetRoute.startsWith('/ban-hang/')) {
+        openCustomerDisplayWindow({ focus: true })
+      }
+      router.push(targetRoute)
     }
   } catch (err) {
     console.error('Đăng nhập thất bại:', err)

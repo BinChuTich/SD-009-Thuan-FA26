@@ -1,5 +1,6 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { markCustomerDisplayAlive, clearCustomerDisplayAlive } from '@/utils/customerDisplay.js'
 
 const CHANNEL_NAME = 'fft-pos-customer-display'
 const STORAGE_KEY = 'fft-pos-customer-display-v1'
@@ -7,6 +8,7 @@ const snapshot = ref(null)
 let channel = null
 let thankYouTimer = null
 let thankYouLockedUntil = 0
+let aliveTimer = null
 
 const applySnapshot = (payload) => {
   if (!payload) return
@@ -39,7 +41,18 @@ const handleStorage = (event) => {
   }
 }
 
+const handleDisplayVisibility = () => {
+  if (document.visibilityState === 'visible') {
+    markCustomerDisplayAlive()
+  }
+}
+
 onMounted(() => {
+  markCustomerDisplayAlive()
+  aliveTimer = setInterval(markCustomerDisplayAlive, 5000)
+  window.addEventListener('beforeunload', clearCustomerDisplayAlive)
+  window.addEventListener('pagehide', clearCustomerDisplayAlive)
+  document.addEventListener('visibilitychange', handleDisplayVisibility)
   readStoredSnapshot()
   if ('BroadcastChannel' in window) {
     channel = new BroadcastChannel(CHANNEL_NAME)
@@ -56,6 +69,11 @@ onMounted(() => {
 onUnmounted(() => {
   channel?.close()
   if (thankYouTimer) clearTimeout(thankYouTimer)
+  if (aliveTimer) clearInterval(aliveTimer)
+  window.removeEventListener('beforeunload', clearCustomerDisplayAlive)
+  window.removeEventListener('pagehide', clearCustomerDisplayAlive)
+  document.removeEventListener('visibilitychange', handleDisplayVisibility)
+  clearCustomerDisplayAlive()
   window.removeEventListener('storage', handleStorage)
 })
 
@@ -192,7 +210,6 @@ const paymentLabel = computed(() => {
 
         <div class="summary-lines">
           <div><span>Tổng tiền sản phẩm</span><strong>{{ formatMoney(snapshot?.subtotal) }}</strong></div>
-          <div v-if="snapshot?.promotionDiscount > 0" class="discount-line"><span>Ưu đãi sản phẩm</span><strong>-{{ formatMoney(snapshot.promotionDiscount) }}</strong></div>
           <div v-if="snapshot?.voucherDiscount > 0" class="discount-line"><span>Giảm giá voucher</span><strong>-{{ formatMoney(snapshot.voucherDiscount) }}</strong></div>
           <div v-if="snapshot?.isDelivery"><span>Phí vận chuyển</span><strong :class="{ free: snapshot?.freeshipApplied }">{{ snapshot?.freeshipApplied ? 'MIỄN PHÍ' : formatMoney(snapshot?.shippingFee) }}</strong></div>
         </div>

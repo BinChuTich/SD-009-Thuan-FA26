@@ -65,11 +65,19 @@ export const MOCK_PRODUCTS_CATALOG = []
 
  */
 
+export function isProductInStock(product) {
+  if (!product) return false
+  const stock = product.tongSoLuong != null
+    ? Number(product.tongSoLuong)
+    : (product.soLuongTon != null ? Number(product.soLuongTon) : 0)
+  return Number.isFinite(stock) && stock > 0
+}
+
 export function getMergedProducts(apiProducts = []) {
 
   if (!Array.isArray(apiProducts)) return []
 
-  return apiProducts.filter(p => p && p.tenSanPham && Number(p.trangThai ?? 1) === 1)
+  return apiProducts.filter(p => p && p.tenSanPham && Number(p.trangThai ?? 1) === 1 && isProductInStock(p))
 
 }
 

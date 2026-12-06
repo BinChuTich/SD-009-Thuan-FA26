@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, onMounted, watch } from 'vue'
+import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import api from '@/api'
 import { CATEGORIES_CATALOG, getMergedProducts, attachSalesCountToProducts } from '@/utils/danhMucSanPham.js'
@@ -70,7 +70,7 @@ const loadHomeData = async () => {
     let productList = []
     try {
       const resProducts = await api.get('/api/san-pham', {
-        params: { page: 0, size: 50, trangThai: 1 }
+        params: { page: 0, size: 50, trangThai: 1, conHang: true, _ts: Date.now() }
       })
       productList = resProducts.data?.content || (Array.isArray(resProducts.data) ? resProducts.data : [])
     } catch (e) {
@@ -217,9 +217,25 @@ const scrollToHash = () => {
   }
 }
 
+let lastHomeRefreshAt = 0
+const refreshHomeAfterAdminUpdate = () => {
+  if (document.visibilityState !== 'visible') return
+  const now = Date.now()
+  if (now - lastHomeRefreshAt < 1000) return
+  lastHomeRefreshAt = now
+  loadHomeData()
+}
+
 onMounted(() => {
   loadHomeData()
   scrollToHash()
+  window.addEventListener('focus', refreshHomeAfterAdminUpdate)
+  document.addEventListener('visibilitychange', refreshHomeAfterAdminUpdate)
+})
+
+onUnmounted(() => {
+  window.removeEventListener('focus', refreshHomeAfterAdminUpdate)
+  document.removeEventListener('visibilitychange', refreshHomeAfterAdminUpdate)
 })
 
 watch(() => route.hash, () => {
