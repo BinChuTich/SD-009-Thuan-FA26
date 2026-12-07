@@ -389,14 +389,14 @@
 
 
 
-            <!-- Mô tả -->
+            <!-- Ghi chú / Mô tả -->
             <div class="video-form-group">
-              <label class="video-form-label">Mô tả</label>
+              <label class="video-form-label">Ghi chú / Mô tả</label>
               <textarea
                 v-model="formData.moTa"
                 class="video-textarea"
                 rows="3"
-                placeholder="Nhập mô tả..."
+                placeholder="Nhập ghi chú / mô tả..."
               ></textarea>
             </div>
 
@@ -795,6 +795,10 @@
               <span class="confirm-val font-bold" :class="formData.trangThai === 1 ? 'text-green' : 'text-danger'">
                 {{ formData.trangThai === 1 ? 'Hoạt Động' : 'Ngưng Hoạt Động' }}
               </span>
+            </div>
+            <div class="confirm-row">
+              <span class="confirm-label">Ghi chú / Mô tả:</span>
+              <span class="confirm-val">{{ formData.moTa && formData.moTa.trim() ? formData.moTa.trim() : 'Không có' }}</span>
             </div>
           </div>
         </div>
@@ -1401,7 +1405,7 @@ watch(productSearchText, () => {
 
 // Kiểm tra 1 biến thể có đang được chọn hay không
 const isVariantSelected = (vId) => {
-  return selectedVariants.value.some(sv => sv.id === vId)
+  return selectedVariants.value.some(sv => Number(sv.id) === Number(vId))
 }
 
 // Số biến thể đã chọn của 1 sản phẩm
@@ -1424,7 +1428,7 @@ const isProductPartiallySelected = (p) => {
 
 // Đếm tổng số sản phẩm cha có ít nhất 1 biến thể được chọn
 const selectedProductCount = computed(() => {
-  const spIds = new Set(selectedVariants.value.map(sv => sv.spId))
+  const spIds = new Set(selectedVariants.value.map(sv => Number(sv.spId)))
   return spIds.size
 })
 
@@ -1436,7 +1440,7 @@ const isAllProductsChecked = computed(() => {
 
 // Chọn / bỏ chọn 1 biến thể riêng lẻ
 const toggleVariantSelection = (p, v) => {
-  const idx = selectedVariants.value.findIndex(sv => sv.id === v.id)
+  const idx = selectedVariants.value.findIndex(sv => Number(sv.id) === Number(v.id))
   if (idx > -1) {
     selectedVariants.value.splice(idx, 1)
   } else {
@@ -1444,8 +1448,8 @@ const toggleVariantSelection = (p, v) => {
       delete errors.value.selectedVariants
     }
     selectedVariants.value.push({
-      id: v.id,
-      spId: p.id,
+      id: Number(v.id),
+      spId: Number(p.id),
       spMa: p.ma,
       spTen: p.ten,
       spHinhAnh: p.hinhAnh || '',
@@ -1464,7 +1468,7 @@ const toggleVariantSelection = (p, v) => {
 const toggleProductSelection = (p) => {
   const isFully = isProductFullySelected(p)
   if (isFully) {
-    selectedVariants.value = selectedVariants.value.filter(sv => sv.spId !== p.id)
+    selectedVariants.value = selectedVariants.value.filter(sv => Number(sv.spId) !== Number(p.id))
     p.selected = false
   } else {
     if (errors.value.selectedVariants) {
@@ -1473,8 +1477,8 @@ const toggleProductSelection = (p) => {
     p.variants.forEach(v => {
       if (!isVariantSelected(v.id)) {
         selectedVariants.value.push({
-          id: v.id,
-          spId: p.id,
+          id: Number(v.id),
+          spId: Number(p.id),
           spMa: p.ma,
           spTen: p.ten,
           spHinhAnh: p.hinhAnh || '',
@@ -1498,10 +1502,10 @@ const addProductVariants = (p) => {
 
 // Xóa 1 biến thể khỏi bảng đã chọn bên dưới
 const removeSelectedVariant = (vId) => {
-  const item = selectedVariants.value.find(v => v.id === vId)
-  selectedVariants.value = selectedVariants.value.filter(v => v.id !== vId)
+  const item = selectedVariants.value.find(v => Number(v.id) === Number(vId))
+  selectedVariants.value = selectedVariants.value.filter(v => Number(v.id) !== Number(vId))
   if (item) {
-    const prod = productSourceList.value.find(p => p.id === item.spId)
+    const prod = productSourceList.value.find(p => Number(p.id) === Number(item.spId))
     if (prod) {
       prod.selected = isProductFullySelected(prod)
     }
@@ -1520,8 +1524,8 @@ const toggleSelectAllSourceProducts = () => {
       p.variants.forEach(v => {
         if (!isVariantSelected(v.id)) {
           selectedVariants.value.push({
-            id: v.id,
-            spId: p.id,
+            id: Number(v.id),
+            spId: Number(p.id),
             spMa: p.ma,
             spTen: p.ten,
             spHinhAnh: p.hinhAnh || '',
@@ -1535,7 +1539,7 @@ const toggleSelectAllSourceProducts = () => {
         }
       })
     } else {
-      selectedVariants.value = selectedVariants.value.filter(sv => sv.spId !== p.id)
+      selectedVariants.value = selectedVariants.value.filter(sv => Number(sv.spId) !== Number(p.id))
     }
   })
 }
@@ -1776,6 +1780,11 @@ const variantCurrentPage = ref(1)
 const variantPageSize = ref(10)
 const variantTotalPages = computed(() => {
   return Math.ceil(displaySelectedVariants.value.length / variantPageSize.value) || 1
+})
+watch(variantTotalPages, (total) => {
+  if (variantCurrentPage.value > total) {
+    variantCurrentPage.value = total
+  }
 })
 const paginatedSelectedVariants = computed(() => {
   const start = (variantCurrentPage.value - 1) * variantPageSize.value
@@ -2421,6 +2430,10 @@ const openCreateView = async () => {
   isEditing.value = false
   originalNgayBatDau.value = ''
   originalNgayKetThuc.value = ''
+  productSearchText.value = ''
+  selectedFilterColor.value = ''
+  selectedFilterSize.value = ''
+  selectedFilterKeyword.value = ''
   currentView.value = 'form'
 
   const currentStr = getCurrentDateTimeString()
@@ -2452,6 +2465,7 @@ const openCreateView = async () => {
 
   try {
     await Promise.all([
+      fetchRealProductsFromDB(),
       loadActiveCampaignProducts(null),
       loadActiveVariantsMap(null)
     ])
@@ -2466,6 +2480,11 @@ const openEditView = async (item) => {
   isEditing.value = true
   originalNgayBatDau.value = item.ngayBatDau || ''
   originalNgayKetThuc.value = item.ngayKetThuc || ''
+  productSearchText.value = ''
+  selectedFilterColor.value = ''
+  selectedFilterSize.value = ''
+  selectedFilterKeyword.value = ''
+  selectedVariants.value = []
   currentView.value = 'form'
 
   formMinDateTime.value = getCurrentDateTimeString()
@@ -2475,12 +2494,12 @@ const openEditView = async (item) => {
     maDotGiamGia: item.maDotGiamGia || '',
     tenDotGiamGia: item.tenDotGiamGia || '',
     loaiGiamGia: item.loaiGiamGia || 1,
-    phanTramGiam: item.phanTramGiam || 20,
-    giaTriGiam: item.giaTriGiam || 50000,
+    phanTramGiam: item.phanTramGiam != null ? item.phanTramGiam : null,
+    giaTriGiam: item.giaTriGiam != null ? item.giaTriGiam : null,
     giamToiDa: item.giamToiDa || null,
     ngayBatDau: item.ngayBatDau ? toInputDateTime(item.ngayBatDau) : '',
     ngayKetThuc: item.ngayKetThuc ? toInputDateTime(item.ngayKetThuc) : '',
-    moTa: item.moTa || '',
+    moTa: item.moTa ?? '',
     trangThai: item.trangThai != null ? item.trangThai : 1
   }
 
@@ -2490,6 +2509,7 @@ const openEditView = async (item) => {
 
   try {
     await Promise.all([
+      fetchRealProductsFromDB(),
       loadActiveCampaignProducts(item.id),
       loadActiveVariantsMap(item.id)
     ])
@@ -2501,9 +2521,7 @@ const openEditView = async (item) => {
   try {
     const res = await api.get(`/api/dot-giam-gia/${item.id}`)
     if (res.data) {
-      if (res.data.moTa !== undefined && res.data.moTa !== null) {
-        formData.value.moTa = res.data.moTa
-      }
+      formData.value.moTa = res.data.moTa ?? ''
       if (res.data.tenDotGiamGia) formData.value.tenDotGiamGia = res.data.tenDotGiamGia
       if (res.data.maDotGiamGia) formData.value.maDotGiamGia = res.data.maDotGiamGia
       if (res.data.phanTramGiam != null) formData.value.phanTramGiam = res.data.phanTramGiam
@@ -2535,11 +2553,11 @@ const openEditView = async (item) => {
       selectedVariants.value = ctRes.data.map(ct => {
         const ctsp = ct.idChiTietSanPham || {}
         const sp = ctsp.idSanPham || {}
-        const matchedP = productSourceList.value.find(p => p.id === (sp.id || 1) || (p.ma && p.ma === sp.maSanPham))
-        const matchedV = matchedP?.variants?.find(v => v.id === (ctsp.id || ct.id))
+        const matchedP = productSourceList.value.find(p => Number(p.id) === Number(sp.id) || (p.ma && p.ma === sp.maSanPham))
+        const matchedV = matchedP?.variants?.find(v => Number(v.id) === Number(ctsp.id || ct.id))
         return {
-          id: ctsp.id || ct.id,
-          spId: sp.id || (matchedP ? matchedP.id : 1),
+          id: Number(ctsp.id || ct.id),
+          spId: Number(sp.id || matchedP?.id || 0),
           spMa: sp.maSanPham || matchedP?.ma || ('SP' + (sp.id || '')),
           spTen: sp.tenSanPham || matchedP?.ten || 'Sản phẩm',
           spHinhAnh: matchedP?.hinhAnh || sp.anhDaiDien || '',
@@ -2547,11 +2565,11 @@ const openEditView = async (item) => {
           maBienThe: ctsp.maChiTietSanPham || matchedV?.maBienThe || ('BT-' + ct.id),
           mauSac: ctsp.idMauSac?.tenMauSac || matchedV?.mauSac || 'Xám',
           kichCo: ctsp.idKichCo?.tenKichCo || matchedV?.kichCo || '37',
-          gia: ctsp.giaBan || matchedV?.gia || 0,
-          soLuong: ctsp.soLuong || matchedV?.soLuong || 0
+          gia: ctsp.giaBan ?? matchedV?.gia ?? 0,
+          soLuong: ctsp.soLuong ?? matchedV?.soLuong ?? 0
         }
       })
-      const selectedSpIds = new Set(selectedVariants.value.map(v => v.spId))
+      const selectedSpIds = new Set(selectedVariants.value.map(v => Number(v.spId)))
       saveCampaignProductIds(item.id, item.maDotGiamGia, Array.from(selectedSpIds))
       productSourceList.value.forEach(p => {
         p.selected = isProductFullySelected(p)
@@ -2564,6 +2582,7 @@ const openEditView = async (item) => {
     }
   } catch (e) {
     console.warn('Lỗi khi tải chi tiết biến thể:', e)
+    showToast('Không thể tải danh sách sản phẩm đã áp dụng của đợt giảm giá này!', 'error')
   }
 
   productCurrentPage.value = 1
@@ -2733,52 +2752,59 @@ const doSubmitAPI = async () => {
 }
 
 // Tải danh sách sản phẩm và biến thể thực tế từ CSDL backend (nếu có API)
+let realProductsPromise = null
 const fetchRealProductsFromDB = async () => {
-  try {
-    const res = await api.get('/api/san-pham', { params: { page: 0, size: 50 } })
-    const items = res.data?.content || res.data?.data || (Array.isArray(res.data) ? res.data : [])
-    if (items && items.length > 0) {
-      const prods = await Promise.all(items.map(async (sp) => {
-        let variants = []
-        const spImg = sp.anhDaiDien || (sp.hinhAnhs && sp.hinhAnhs[0]) || sp.image || sp.hinhAnh || ''
-        try {
-          const varRes = await api.get(`/api/chi-tiet-san-pham/by-san-pham/${sp.id}`)
-          if (varRes.data && varRes.data.length > 0) {
-            variants = varRes.data.map(v => ({
-              id: v.id,
-              maBienThe: (v.maChiTietSanPham && !/^CTSP\d{8,}(_\d+)?$/i.test(String(v.maChiTietSanPham).trim()))
-                ? v.maChiTietSanPham
-                : `CTSP${String(v.id || 1).padStart(2, '0')}`,
-              mauSac: v.tenMauSac || v.idMauSac?.tenMauSac || 'Đen',
-              kichCo: v.tenKichCo || v.idKichCo?.tenKichCo || 'M',
-              gia: v.giaBan || 199000,
-              soLuong: v.soLuong || 50,
-              hinhAnh: v.anhDaiDien || ''
-            }))
+  if (realProductsPromise) return realProductsPromise
+  realProductsPromise = (async () => {
+    try {
+      const res = await api.get('/api/san-pham', { params: { page: 0, size: 500 } })
+      const items = res.data?.content || res.data?.data || (Array.isArray(res.data) ? res.data : [])
+      if (items && items.length > 0) {
+        const prods = await Promise.all(items.map(async (sp) => {
+          let variants = []
+          const spImg = sp.anhDaiDien || (sp.hinhAnhs && sp.hinhAnhs[0]) || sp.image || sp.hinhAnh || ''
+          try {
+            const varRes = await api.get(`/api/chi-tiet-san-pham/by-san-pham/${sp.id}`)
+            if (varRes.data && varRes.data.length > 0) {
+              variants = varRes.data.map(v => ({
+                id: Number(v.id),
+                maBienThe: (v.maChiTietSanPham && !/^CTSP\d{8,}(_\d+)?$/i.test(String(v.maChiTietSanPham).trim()))
+                  ? v.maChiTietSanPham
+                  : `CTSP${String(v.id || 1).padStart(2, '0')}`,
+                mauSac: v.tenMauSac || v.idMauSac?.tenMauSac || 'Đen',
+                kichCo: v.tenKichCo || v.idKichCo?.tenKichCo || 'M',
+                gia: v.giaBan || 199000,
+                soLuong: v.soLuong != null ? v.soLuong : 0,
+                hinhAnh: v.anhDaiDien || ''
+              }))
+            }
+          } catch (e) {
           }
-        } catch (e) {
+          return {
+            id: Number(sp.id),
+            ma: sp.maSanPham || ('SP' + sp.id),
+            ten: sp.tenSanPham || 'Áo phông FFTShirt',
+            hinhAnh: spImg,
+            thuongHieu: sp.tenThuongHieu || sp.idThuongHieu?.tenThuongHieu || 'FF Shirt',
+            chatLieu: sp.tenChatLieu || sp.idChatLieu?.tenChatLieu || 'Cotton 100%',
+            gia: sp.giaBan || (variants[0]?.gia || 199000),
+            selected: false,
+            variants: variants.length > 0 ? variants : [
+              { id: Number(sp.id) * 10 + 1, maBienThe: (sp.maSanPham || 'SP') + '-M', mauSac: 'Đen', kichCo: 'M', gia: 199000, soLuong: 0, hinhAnh: spImg }
+            ]
+          }
+        }))
+        if (prods.length > 0) {
+          productSourceList.value = prods
         }
-        return {
-          id: sp.id,
-          ma: sp.maSanPham || ('SP' + sp.id),
-          ten: sp.tenSanPham || 'Áo phông FFTShirt',
-          hinhAnh: spImg,
-          thuongHieu: sp.tenThuongHieu || sp.idThuongHieu?.tenThuongHieu || 'FF Shirt',
-          chatLieu: sp.tenChatLieu || sp.idChatLieu?.tenChatLieu || 'Cotton 100%',
-          gia: sp.giaBan || (variants[0]?.gia || 199000),
-          selected: false,
-          variants: variants.length > 0 ? variants : [
-            { id: sp.id * 10 + 1, maBienThe: (sp.maSanPham || 'SP') + '-M', mauSac: 'Đen', kichCo: 'M', gia: 199000, soLuong: 50, hinhAnh: spImg }
-          ]
-        }
-      }))
-      if (prods.length > 0) {
-        productSourceList.value = prods
       }
+    } catch (e) {
+      // Nếu API chưa sẵn sàng thì giữ nguyên dữ liệu mẫu chuẩn theo du_lieu_FF_Tshirt.sql
+    } finally {
+      realProductsPromise = null
     }
-  } catch (e) {
-    // Nếu API chưa sẵn sàng thì giữ nguyên dữ liệu mẫu chuẩn theo du_lieu_FF_Tshirt.sql
-  }
+  })()
+  return realProductsPromise
 }
 
 let realTimeTimer = null

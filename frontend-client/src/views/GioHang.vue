@@ -1,6 +1,6 @@
 <script setup>
 
-import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
+import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
 
 import { useRouter, useRoute } from 'vue-router'
 
@@ -267,7 +267,7 @@ const selectAddressForCheckout = async (addr) => {
 
   }
 
-  updateGhnShipping()
+  await updateGhnShipping()
 
 }
 
@@ -347,6 +347,9 @@ const saveAddress = async () => {
 
   savingAddress.value = true
 
+  const isCreating = !editingAddressId.value
+  const editedId = editingAddressId.value
+
   try {
 
     const payload = {
@@ -373,7 +376,7 @@ const saveAddress = async () => {
 
       saved = res.data
 
-      showAppToast('Cập nhật địa chỉ thành công!', 'success')
+      showAppToast('Cập nhật địa chỉ và áp dụng cho đơn hàng hiện tại!', 'success')
 
     } else {
 
@@ -381,13 +384,14 @@ const saveAddress = async () => {
 
       saved = res.data
 
-      showAppToast('Thêm địa chỉ mới thành công!', 'success')
+      showAppToast('Đã lưu và áp dụng địa chỉ mới cho đơn hàng hiện tại!', 'success')
 
     }
 
 
 
     showAddressForm.value = false
+    editingAddressId.value = null
 
     await loadCustomerAddresses(customerId)
 
@@ -395,10 +399,10 @@ const saveAddress = async () => {
 
 
 
-    if (saved) {
-
-      await selectAddressForCheckout(saved)
-
+    const matchedAddr = savedAddresses.value.find(a => saved?.id != null && String(a.id) === String(saved.id)) || saved
+    if (matchedAddr && (isCreating || String(selectedAddressId.value) === String(editedId) || !selectedAddressId.value)) {
+      await selectAddressForCheckout(matchedAddr)
+      addressModalVisible.value = false
     }
 
   } catch (err) {
@@ -567,7 +571,7 @@ const syncCustomerProfileAndAddresses = async (forceSync = false) => {
 
   await loadCustomerAddresses(customerId)
 
-  await fetchPublicVouchers()
+  await fetchPublicVouchers({ allowAutoApply: true })
 
 }
 
@@ -597,7 +601,7 @@ const handleLoginSuccess = async (userData) => {
 
     await syncCustomerProfileAndAddresses(true)
 
-    await fetchPublicVouchers()
+    await fetchPublicVouchers({ allowAutoApply: true })
 
   }
 
@@ -747,7 +751,7 @@ const onProvinceChange = async () => {
 
   }
 
-  updateGhnShipping()
+  await updateGhnShipping()
 
 }
 
@@ -793,7 +797,7 @@ const currentStep = ref('cart') // 'cart' | 'checkout'
 
 
 
-const goToCheckoutStep = () => {
+const goToCheckoutStep = async () => {
 
   if (cartItems.value.length === 0) {
 
@@ -809,6 +813,16 @@ const goToCheckoutStep = () => {
 
     return
 
+  }
+
+  justPlacedOrder.value = false
+
+  await syncCartStock()
+
+  if (availableVouchers.value.length === 0) {
+    await fetchPublicVouchers({ allowAutoApply: true })
+  } else {
+    autoApplyBestVoucher({ forceBest: !userManuallyClearedVoucher.value })
   }
 
   currentStep.value = 'checkout'
@@ -860,6 +874,7 @@ const onImgError = (e) => {
 
 
 const selectedItemIds = ref(cartItems.value.map(i => i.variantId))
+const justPlacedOrder = ref(false)
 
 
 
@@ -871,7 +886,7 @@ watch(cartItems, (newItems) => {
 
   selectedItemIds.value = selectedItemIds.value.filter(id => validIds.has(id))
 
-  if (selectedItemIds.value.length === 0 && newItems.length > 0) {
+  if (currentStep.value === 'cart' && !justPlacedOrder.value && selectedItemIds.value.length === 0 && newItems.length > 0) {
 
     selectedItemIds.value = newItems.map(i => i.variantId)
 
@@ -1149,6 +1164,7 @@ const allVouchers = ref([])
 
 const voucherTab = ref('ALL') // 'ALL' | 'PERSONAL' | 'PUBLIC'
 const voucherSelectionInitialized = ref(false)
+const userManuallyClearedVoucher = ref(false)
 const initialVoucherSnapshots = ref({})
 
 
@@ -1313,12 +1329,46 @@ const eligibleVouchersSorted = computed(() => {
   if (sub <= 0 || !availableVouchers.value || availableVouchers.value.length === 0) return []
 
   // CHỈ LẤY CÁC MÃ ĐỦ ĐIỀU KIỆN: hoạt động, còn lượt, trong hạn, khách có quyền VÀ sub >= hoaDonToiThieu!
-  const eligible = availableVouchers.value.filter(v => isVoucherActiveAndValid(v, sub))
+  const eligible = availableVouchers.value.filter(v => isVoucherActiveAndValid(v, sub) && calculateDiscountForVoucher(v, sub) > 0)
 
   return [...eligible].sort((a, b) => {
     const discA = calculateDiscountForVoucher(a, sub)
     const discB = calculateDiscountForVoucher(b, sub)
     if (discB !== discA) return discB - discA
+    const minA = Number(a.hoaDonToiThieu || 0)
+    const minB = Number(b.hoaDonToiThieu || 0)
+    if (minA !== minB) return minA - minB
+    return (b.id || 0) - (a.id || 0)
+  })
+})
+
+const isVoucherEligibleNow = (v) => {
+  const sub = Number(selectedSubtotal.value || 0)
+  if (sub <= 0 || !v) return false
+  return isVoucherActiveAndValid(v, sub) && calculateDiscountForVoucher(v, sub) > 0
+}
+
+const getVoucherMissingAmount = (v) => {
+  const sub = Number(selectedSubtotal.value || 0)
+  const minSpend = Number(v?.hoaDonToiThieu || 0)
+  return Math.max(0, minSpend - sub)
+}
+
+// Danh sách tất cả các voucher khả dụng cho tài khoản hiện tại (bao gồm cả mã chưa đủ điều kiện)
+const allAccessibleVouchersSorted = computed(() => {
+  if (!availableVouchers.value || availableVouchers.value.length === 0) return []
+  const sub = Number(selectedSubtotal.value || 0)
+  const accessible = availableVouchers.value.filter(v => isVoucherActiveAndValid(v, 0))
+
+  return [...accessible].sort((a, b) => {
+    const eligA = sub > 0 && isVoucherActiveAndValid(a, sub) && calculateDiscountForVoucher(a, sub) > 0 ? 1 : 0
+    const eligB = sub > 0 && isVoucherActiveAndValid(b, sub) && calculateDiscountForVoucher(b, sub) > 0 ? 1 : 0
+    if (eligB !== eligA) return eligB - eligA
+    if (eligA === 1) {
+      const discA = calculateDiscountForVoucher(a, sub)
+      const discB = calculateDiscountForVoucher(b, sub)
+      if (discB !== discA) return discB - discA
+    }
     const minA = Number(a.hoaDonToiThieu || 0)
     const minB = Number(b.hoaDonToiThieu || 0)
     if (minA !== minB) return minA - minB
@@ -1343,9 +1393,9 @@ const bestVoucherId = computed(() => {
   return eligibleVouchersSorted.value[0]?.id || null
 })
 
-// 4. Danh sách voucher hiển thị theo tab (CHỈ HIỂN THỊ CÁC MÃ ĐỦ ĐIỀU KIỆN)
+// 4. Danh sách voucher hiển thị theo tab (HIỂN THỊ CẢ MÃ ĐỦ VÀ CHƯA ĐỦ ĐIỀU KIỆN)
 const sortedAvailableVouchers = computed(() => {
-  const list = eligibleVouchersSorted.value
+  const list = allAccessibleVouchersSorted.value
   if (!list || list.length === 0) return []
 
   if (voucherTab.value === 'PERSONAL') {
@@ -1356,21 +1406,21 @@ const sortedAvailableVouchers = computed(() => {
   return list
 })
 
-// 5. Đếm số lượng mã đủ điều kiện cho từng tab
+// 5. Đếm số lượng mã cho từng tab
 const personalVouchersCount = computed(() => {
-  return eligibleVouchersSorted.value.filter(v => isVoucherPersonal(v)).length
+  return allAccessibleVouchersSorted.value.filter(v => isVoucherPersonal(v)).length
 })
 
 const publicVouchersCount = computed(() => {
-  return eligibleVouchersSorted.value.filter(v => !isVoucherPersonal(v)).length
+  return allAccessibleVouchersSorted.value.filter(v => !isVoucherPersonal(v)).length
 })
 
 const hasPersonalVouchers = computed(() => {
   return availableVouchers.value.some(v => isVoucherPersonal(v))
 })
 
-// 6. Tự động áp dụng mã tốt nhất cho đơn hàng
-const autoApplyBestVoucher = () => {
+// 6. Tự động áp dụng mã tốt nhất cho đơn hàng (hoặc gỡ bỏ mã cũ nếu không còn mã nào đủ điều kiện)
+const autoApplyBestVoucher = ({ forceBest = false } = {}) => {
   const currentSub = Number(selectedSubtotal.value || 0)
   if (currentSub <= 0) {
     appliedVoucher.value = null
@@ -1388,7 +1438,7 @@ const autoApplyBestVoucher = () => {
 
   // Nếu chưa có mã nào đang áp dụng:
   if (!appliedVoucher.value) {
-    if (bestDiscount > 0) {
+    if ((!userManuallyClearedVoucher.value || forceBest) && bestDiscount > 0) {
       appliedVoucher.value = {
         id: bestVoucher.id,
         code: bestVoucher.maPhieuGiamGia,
@@ -1431,8 +1481,8 @@ const autoApplyBestVoucher = () => {
   appliedVoucher.value.raw = currentRaw
   appliedVoucher.value.minSpend = Number(currentRaw.hoaDonToiThieu || 0)
 
-  // Nếu mã hiện tại là mã do hệ thống tự động chọn (isAuto), và có mã khác tốt hơn -> đổi sang mã tốt nhất
-  if (appliedVoucher.value.isAuto && bestDiscount > currentDisc) {
+  // Nếu mã hiện tại là mã do hệ thống tự động chọn (isAuto) hoặc cần ép chọn tốt nhất, và có mã khác tốt hơn -> đổi sang mã tốt nhất
+  if ((appliedVoucher.value.isAuto || forceBest) && bestDiscount > currentDisc) {
     appliedVoucher.value = {
       id: bestVoucher.id,
       code: bestVoucher.maPhieuGiamGia,
@@ -1445,7 +1495,7 @@ const autoApplyBestVoucher = () => {
   }
 }
 
-const fetchPublicVouchers = async () => {
+const fetchPublicVouchers = async ({ allowAutoApply = false } = {}) => {
   try {
     const res = await api.get('/api/phieu-giam-gia')
     const list = Array.isArray(res.data) ? res.data : (res.data?.content || [])
@@ -1455,10 +1505,8 @@ const fetchPublicVouchers = async () => {
     allVouchers.value = list
     // Lọc các mã đang hoạt động hợp lệ chung
     availableVouchers.value = list.filter(v => isVoucherActiveAndValid(v, 0))
-    // Chỉ tự chọn voucher ở lần tải đầu tiên. Các lần polling/focus sau chỉ cập nhật
-    // danh sách tham khảo, tuyệt đối không thay voucher khách đang nhìn thấy.
-    if (!voucherSelectionInitialized.value) {
-      autoApplyBestVoucher()
+    if (!voucherSelectionInitialized.value || allowAutoApply) {
+      autoApplyBestVoucher({ forceBest: !voucherSelectionInitialized.value })
       voucherSelectionInitialized.value = true
     }
   } catch (e) {
@@ -1537,6 +1585,7 @@ const handleApplyVoucher = async (codeToApply) => {
 
   const disc = calculateDiscountForVoucher(voucher, selectedSubtotal.value)
 
+  userManuallyClearedVoucher.value = false
   appliedVoucher.value = {
 
     id: voucher.id,
@@ -1549,7 +1598,9 @@ const handleApplyVoucher = async (codeToApply) => {
 
     minSpend: minSpend,
 
-    raw: voucher
+    raw: voucher,
+
+    isAuto: false
 
   }
 
@@ -1562,9 +1613,21 @@ const handleApplyVoucher = async (codeToApply) => {
 const applyCouponDirectly = (voucher) => {
   if (appliedVoucher.value?.id === voucher.id) {
     // Nếu bấm lại vào mã đang dùng thì hủy áp dụng
+    userManuallyClearedVoucher.value = true
     appliedVoucher.value = null
     return
   }
+  if (!isVoucherEligibleNow(voucher)) {
+    const missing = getVoucherMissingAmount(voucher)
+    showAppToast(
+      missing > 0
+        ? `Đơn hàng cần mua thêm ${formatCurrency(missing)} để áp dụng mã ${voucher.maPhieuGiamGia}`
+        : `Mã ${voucher.maPhieuGiamGia} hiện chưa đủ điều kiện áp dụng cho đơn hàng này`,
+      'warning'
+    )
+    return
+  }
+  userManuallyClearedVoucher.value = false
   const currentSub = Number(selectedSubtotal.value || 0)
   const disc = calculateDiscountForVoucher(voucher, currentSub)
   appliedVoucher.value = {
@@ -1582,6 +1645,7 @@ const applyCouponDirectly = (voucher) => {
 
 const handleRemoveVoucher = () => {
 
+  userManuallyClearedVoucher.value = true
   appliedVoucher.value = null
 
 }
@@ -1632,25 +1696,23 @@ const applySuggestedCode = (code) => {
 
 
 
-const recalculateFrozenVoucher = () => {
-  if (!appliedVoucher.value) return
-  const snapshot = appliedVoucher.value.raw
-  if (!snapshot) return
-  appliedVoucher.value.discount = calculateDiscountForVoucher(snapshot, Number(selectedSubtotal.value || 0))
-}
-
-// Khi giỏ hàng đổi, chỉ tính lại voucher theo snapshot đã chọn; không lấy dữ liệu admin mới.
+// Khi giỏ hàng / số lượng / danh sách chọn đổi, tự động cập nhật hoặc chuyển về voucher tốt nhất hợp lệ (hoặc xóa nếu không còn đủ ĐK)
 watch(selectedSubtotal, (newSub) => {
   if (newSub <= 0) {
     appliedVoucher.value = null
     return
   }
-  recalculateFrozenVoucher()
+  userManuallyClearedVoucher.value = false
+  autoApplyBestVoucher({ forceBest: false })
 })
 
-// Không tự đổi sang voucher mới khi danh sách sản phẩm được chọn thay đổi.
 watch(selectedItemIds, () => {
-  recalculateFrozenVoucher()
+  if (Number(selectedSubtotal.value || 0) <= 0) {
+    appliedVoucher.value = null
+    return
+  }
+  userManuallyClearedVoucher.value = false
+  autoApplyBestVoucher({ forceBest: false })
 }, { deep: true })
 
 
@@ -1795,7 +1857,7 @@ async function resetCustomerFormToDefault() {
 
 
 
-  await fetchPublicVouchers()
+  await fetchPublicVouchers({ allowAutoApply: true })
 
 }
 
@@ -1874,6 +1936,10 @@ const showConfirmOrderModal = ref(false)
 const showCartVoucherWarning = ref(false)
 const cartVoucherWarning = ref(null)
 const keepPreviousVoucherValue = ref(false)
+const showPriceChangeModal = ref(false)
+const priceChangeItems = ref([])
+const priceChangeOldSubtotal = ref(0)
+const priceChangeNewSubtotal = ref(0)
 
 const orderSuccess = ref(false)
 
@@ -2286,10 +2352,21 @@ const viewMomoOrder = () => {
   router.push(currentClientUser.value?.id ? `/don-hang?code=${code}` : `/tra-cuu?code=${code}`)
 }
 
+const resetCheckoutStateAfterModalDismiss = () => {
+  currentStep.value = 'cart'
+  selectedItemIds.value = []
+  appliedVoucher.value = null
+  justPlacedOrder.value = false
+  if (route.query.step) {
+    router.replace({ path: '/gio-hang', query: {} }).catch(() => {})
+  }
+}
+
 const dismissMomoQrModal = () => {
   stopPaymentPolling()
   stopMomoCountdown()
   showMomoQrModal.value = false
+  resetCheckoutStateAfterModalDismiss()
 }
 
 const stopPaymentPolling = () => {
@@ -2392,6 +2469,7 @@ const dismissVietQrModal = () => {
   stopPaymentPolling()
   stopVietQrCountdown()
   showVietQrModal.value = false
+  resetCheckoutStateAfterModalDismiss()
 }
 
 
@@ -2530,6 +2608,123 @@ const validateForm = () => {
 
 
 
+const verifyLiveCartBeforeOrder = async () => {
+  const items = activeCheckoutItems.value
+  if (!items || items.length === 0) return false
+
+  try {
+    const results = await Promise.all(
+      items.map(async (item) => {
+        try {
+          const res = await api.get(`/api/chi-tiet-san-pham/${item.variantId}`, { params: { _ts: Date.now() } })
+          return { item, fresh: res.data || null, notFound: false }
+        } catch (err) {
+          return { item, fresh: null, notFound: err?.response?.status === 404 }
+        }
+      })
+    )
+
+    const changedPrices = []
+    const oldSubtotalSnapshot = Number(selectedSubtotal.value || 0)
+
+    for (const { item, fresh, notFound } of results) {
+      if (notFound) {
+        item.isDiscontinued = true
+        selectedItemIds.value = selectedItemIds.value.filter(id => id !== item.variantId)
+        saveCart()
+        showConfirmOrderModal.value = false
+        await showAppAlert(`Sản phẩm "${item.productName}" không còn tồn tại trên hệ thống và đã được bỏ chọn.`, 'Sản phẩm không khả dụng', 'warning')
+        return false
+      }
+      if (!fresh) continue
+
+      const varStatus = fresh.trangThai != null ? Number(fresh.trangThai) : 1
+      const prodStatus = fresh.trangThaiSanPham != null
+        ? Number(fresh.trangThaiSanPham)
+        : (fresh.idSanPham?.trangThai != null ? Number(fresh.idSanPham.trangThai) : 1)
+
+      if (varStatus === 0 || prodStatus === 0) {
+        item.isDiscontinued = true
+        selectedItemIds.value = selectedItemIds.value.filter(id => id !== item.variantId)
+        saveCart()
+        showConfirmOrderModal.value = false
+        await showAppAlert(`Sản phẩm "${item.productName}" hiện đã ngừng kinh doanh. Vui lòng kiểm tra lại giỏ hàng!`, 'Sản phẩm ngừng kinh doanh', 'warning')
+        return false
+      }
+
+      const freshStock = Number(fresh.soLuong != null ? fresh.soLuong : (fresh.soLuongTon != null ? fresh.soLuongTon : 0))
+      item.maxStock = freshStock
+      if (freshStock <= 0) {
+        item.maxStock = 0
+        selectedItemIds.value = selectedItemIds.value.filter(id => id !== item.variantId)
+        saveCart()
+        showConfirmOrderModal.value = false
+        await showAppAlert(`Sản phẩm "${item.productName}" vừa hết hàng trong kho. Vui lòng kiểm tra lại giỏ hàng!`, 'Sản phẩm hết hàng', 'warning')
+        return false
+      }
+
+      if (item.quantity > freshStock) {
+        item.quantity = freshStock
+        saveCart()
+        showConfirmOrderModal.value = false
+        await showAppAlert(`Số lượng tồn kho của "${item.productName}" vừa thay đổi, chỉ còn ${freshStock} sản phẩm. Số lượng đặt đã được cập nhật, vui lòng kiểm tra lại!`, 'Cập nhật tồn kho', 'warning')
+        return false
+      }
+
+      const oldEffective = Number(item.discountPrice > 0 ? item.discountPrice : item.price)
+      const freshBasePrice = Number(fresh.giaBan != null ? fresh.giaBan : item.price)
+      const hasDiscount = Boolean(fresh.coGiamGia && fresh.giaSauGiam != null && Number(fresh.giaSauGiam) > 0 && Number(fresh.giaSauGiam) < freshBasePrice)
+      const freshEffective = hasDiscount ? Number(fresh.giaSauGiam) : freshBasePrice
+
+      if (Math.round(oldEffective) !== Math.round(freshEffective) || Math.round(Number(item.price || 0)) !== Math.round(freshBasePrice)) {
+        if (Math.round(oldEffective) !== Math.round(freshEffective)) {
+          changedPrices.push({
+            variantId: item.variantId,
+            productName: item.productName,
+            color: item.color,
+            size: item.size,
+            quantity: item.quantity,
+            oldPrice: oldEffective,
+            newPrice: freshEffective
+          })
+        }
+        item.price = freshBasePrice
+        item.discountPrice = freshEffective
+        item.coGiamGia = hasDiscount
+        item.phanTramGiam = fresh.phanTramGiam != null ? Number(fresh.phanTramGiam) : 0
+        item.tenDotGiamGia = hasDiscount ? (fresh.tenDotGiamGia || '') : ''
+      }
+    }
+
+    if (changedPrices.length > 0) {
+      saveCart()
+      autoApplyBestVoucher({ forceBest: false })
+      await updateGhnShipping()
+      priceChangeItems.value = changedPrices
+      priceChangeOldSubtotal.value = oldSubtotalSnapshot
+      priceChangeNewSubtotal.value = Number(selectedSubtotal.value || 0)
+      showConfirmOrderModal.value = false
+      showPriceChangeModal.value = true
+      return false
+    }
+
+    return true
+  } catch (err) {
+    console.warn('Lỗi kiểm tra dữ liệu sản phẩm trực tiếp trước khi đặt:', err)
+    return true
+  }
+}
+
+const cancelPriceChangeModal = () => {
+  showPriceChangeModal.value = false
+}
+
+const confirmPriceChangeAndContinue = async () => {
+  showPriceChangeModal.value = false
+  if (!await verifyFrozenVoucherBeforeOrder()) return
+  showConfirmOrderModal.value = true
+}
+
 const handlePlaceOrder = async () => {
 
   if (activeCheckoutItems.value.length === 0) {
@@ -2588,6 +2783,8 @@ const handlePlaceOrder = async () => {
 
 
 
+  if (!await verifyLiveCartBeforeOrder()) return
+
   if (!await verifyFrozenVoucherBeforeOrder()) return
   showConfirmOrderModal.value = true
 
@@ -2602,6 +2799,11 @@ const executePlaceOrder = async () => {
   createdOrder.value = null
 
   try {
+
+    if (!await verifyLiveCartBeforeOrder()) {
+      submitting.value = false
+      return
+    }
 
     const subtotal = selectedSubtotal.value
 
@@ -2684,6 +2886,7 @@ const executePlaceOrder = async () => {
 
     // Backend đã ghi nhận đơn nên phải loại đúng các biến thể vừa mua khỏi
     // giỏ ngay tại đây, không phụ thuộc bước tạo QR có thành công hay không.
+    justPlacedOrder.value = true
     removeMultipleFromCart(purchasedIds)
 
     // Đơn đã được tạo thành công: đóng popup xác nhận ngay. Các bước dựng QR
@@ -3063,11 +3266,15 @@ const syncCartStock = async () => {
 
         const varStatus = res.data.trangThai != null ? Number(res.data.trangThai) : 1
 
-        const prodStatus = (res.data.idSanPham?.trangThai != null)
+        const prodStatus = res.data.trangThaiSanPham != null
 
-            ? Number(res.data.idSanPham.trangThai)
+            ? Number(res.data.trangThaiSanPham)
 
-            : (res.data.sanPham?.trangThai != null ? Number(res.data.sanPham.trangThai) : 1)
+            : (res.data.idSanPham?.trangThai != null
+
+                ? Number(res.data.idSanPham.trangThai)
+
+                : (res.data.sanPham?.trangThai != null ? Number(res.data.sanPham.trangThai) : 1))
 
 
 
@@ -3191,7 +3398,7 @@ onMounted(async () => {
 
   }
 
-  syncCartStock()
+  await syncCartStock()
 
   if (typeof window !== 'undefined') {
 
@@ -3216,7 +3423,7 @@ onMounted(async () => {
   loadRecommendedProducts()
 
   await Promise.all([
-    fetchPublicVouchers(),
+    fetchPublicVouchers({ allowAutoApply: true }),
     refreshOnlineShippingConfig({ forceRefresh: true })
   ])
 
@@ -3228,6 +3435,9 @@ onMounted(async () => {
 
   const onWindowFocusVouchers = () => {
     syncOnlineShipping()
+    if (currentStep.value === 'cart') {
+      syncCartStock()
+    }
   }
   window.addEventListener('focus', onWindowFocusVouchers)
   window.addEventListener('shipping-config-updated', syncOnlineShipping)
@@ -4700,14 +4910,14 @@ const formatDate = (dateStr) => {
               </div>
 
               <!-- Bộ lọc phân loại phiếu: Tất cả | Dành riêng cho bạn | Toàn sàn -->
-              <div v-if="hasPersonalVouchers && eligibleVouchersSorted.length > 0" class="voucher-filter-tabs">
+              <div v-if="hasPersonalVouchers && allAccessibleVouchersSorted.length > 0" class="voucher-filter-tabs">
                 <button
                     type="button"
                     class="btn-v-tab"
                     :class="{ active: voucherTab === 'ALL' }"
                     @click="voucherTab = 'ALL'"
                 >
-                  Tất cả ({{ eligibleVouchersSorted.length }})
+                  Tất cả ({{ allAccessibleVouchersSorted.length }})
                 </button>
                 <button
                     v-if="personalVouchersCount > 0"
@@ -4728,19 +4938,22 @@ const formatDate = (dateStr) => {
                 </button>
               </div>
 
-              <!-- Danh sách thẻ voucher ĐỦ ĐIỀU KIỆN (nhỏ gọn, thanh thoát) -->
+              <!-- Danh sách thẻ voucher (bao gồm cả mã đủ và chưa đủ điều kiện) -->
               <div v-if="sortedAvailableVouchers.length > 0" class="public-coupons-carousel">
                 <div
                     v-for="v in sortedAvailableVouchers"
                     :key="v.id"
                     class="coupon-card-ticket"
-                    :class="{ active: appliedVoucher?.id === v.id }"
+                    :class="{
+                      active: appliedVoucher?.id === v.id,
+                      'is-ineligible': !isVoucherEligibleNow(v)
+                    }"
                     @click="applyCouponDirectly(v)"
                 >
                   <div class="ticket-left">
                     <div class="ticket-header-line">
                       <span class="ticket-code">{{ v.maPhieuGiamGia }}</span>
-                      <span v-if="getVoucherRankInfo(v.id)" class="av-best-badge">Tốt nhất</span>
+                      <span v-if="isVoucherEligibleNow(v) && getVoucherRankInfo(v.id)" class="av-best-badge">Tốt nhất</span>
                       <span v-if="isVoucherPersonal(v)" class="v-personal-tag">Dành riêng</span>
                     </div>
 
@@ -4754,14 +4967,26 @@ const formatDate = (dateStr) => {
                       </span>
                     </div>
 
+                    <div v-if="!isVoucherEligibleNow(v) && selectedSubtotal > 0 && getVoucherMissingAmount(v) > 0" class="ticket-ineligible-hint">
+                      Mua thêm {{ formatCurrency(getVoucherMissingAmount(v)) }} để áp dụng
+                    </div>
+
                     <div class="ticket-hsd" v-if="v.ngayKetThuc">
                       HSD: {{ formatDate(v.ngayKetThuc) }}
                     </div>
                   </div>
 
                   <div class="ticket-right">
-                    <button type="button" class="btn-ticket-use" :class="{ applied: appliedVoucher?.id === v.id }">
-                      {{ appliedVoucher?.id === v.id ? '✓ Đang dùng' : 'Áp dụng' }}
+                    <button
+                      type="button"
+                      class="btn-ticket-use"
+                      :class="{
+                        applied: appliedVoucher?.id === v.id,
+                        ineligible: !isVoucherEligibleNow(v)
+                      }"
+                      :disabled="!isVoucherEligibleNow(v)"
+                    >
+                      {{ appliedVoucher?.id === v.id ? '✓ Đang dùng' : (isVoucherEligibleNow(v) ? 'Áp dụng' : 'Chưa đủ ĐK') }}
                     </button>
                   </div>
                 </div>
@@ -4773,10 +4998,10 @@ const formatDate = (dateStr) => {
                 <p>Tích chọn sản phẩm để hệ thống tự động tìm và áp dụng mã giảm giá tốt nhất cho bạn.</p>
               </div>
 
-              <!-- Khi không có mã nào đủ điều kiện -->
+              <!-- Khi không có mã nào trên hệ thống -->
               <div v-else class="voucher-empty-notice">
                 <span class="v-empty-icon">🏷️</span>
-                <p>Chưa có mã giảm giá đủ điều kiện cho đơn hàng <strong>{{ formatCurrency(selectedSubtotal) }}</strong>.</p>
+                <p>Hiện chưa có mã giảm giá nào khả dụng cho đơn hàng <strong>{{ formatCurrency(selectedSubtotal) }}</strong>.</p>
                 <span class="v-empty-hint">💡 Mua thêm sản phẩm để đủ điều kiện áp dụng các ưu đãi giảm giá!</span>
               </div>
 
@@ -4889,6 +5114,50 @@ const formatDate = (dateStr) => {
         @login-success="handleLoginSuccess"
 
     />
+
+    <!-- Thông báo giá sản phẩm vừa thay đổi khi đang đặt hàng -->
+    <Teleport to="body">
+      <div v-if="showPriceChangeModal && priceChangeItems.length > 0" class="client-confirm-order-backdrop" @click.self="cancelPriceChangeModal">
+        <div class="cart-voucher-warning-card animate-pop">
+          <div class="cart-voucher-warning-head">
+            <div>
+              <h3>⚠ Thông báo: Giá sản phẩm đã thay đổi</h3>
+              <p>Giá bán hoặc ưu đãi của một số sản phẩm trong đơn hàng vừa được cập nhật.</p>
+            </div>
+            <button class="confirm-close-btn" @click="cancelPriceChangeModal">&times;</button>
+          </div>
+          <div class="cart-voucher-warning-body">
+            <div class="cart-voucher-notice">
+              Đơn hàng chưa được tạo. Vui lòng kiểm tra lại giá mới bên dưới trước khi tiếp tục đặt hàng.
+            </div>
+            <div class="price-change-list">
+              <div v-for="item in priceChangeItems" :key="item.variantId" class="price-change-item-row">
+                <div class="pc-item-info">
+                  <strong>{{ item.productName }}</strong>
+                  <span>{{ item.color }} / Size {{ item.size }} × {{ item.quantity }}</span>
+                </div>
+                <div class="pc-item-prices">
+                  <span class="pc-old-price">{{ formatCurrency(item.oldPrice) }}</span>
+                  <span class="pc-arrow">→</span>
+                  <strong class="pc-new-price">{{ formatCurrency(item.newPrice) }}</strong>
+                </div>
+              </div>
+            </div>
+            <div class="cart-voucher-diff">
+              <span>Tổng tiền hàng (tạm tính)</span>
+              <span>
+                <s style="color:#94a3b8; margin-right: 6px;">{{ formatCurrency(priceChangeOldSubtotal) }}</s>
+                <strong style="color:#0f172a;">{{ formatCurrency(priceChangeNewSubtotal) }}</strong>
+              </span>
+            </div>
+          </div>
+          <div class="cart-voucher-warning-actions">
+            <button type="button" class="btn-warning-stay" @click="cancelPriceChangeModal">Quay lại kiểm tra</button>
+            <button type="button" class="btn-warning-apply" @click="confirmPriceChangeAndContinue">Đồng ý giá mới &amp; Tiếp tục</button>
+          </div>
+        </div>
+      </div>
+    </Teleport>
 
     <!-- Voucher chỉ được đối chiếu tại thời điểm khách bấm đặt hàng -->
     <Teleport to="body">
@@ -8625,6 +8894,24 @@ const formatDate = (dateStr) => {
   border: 1.5px solid #d2a764;
 }
 
+.coupon-card-ticket.is-ineligible {
+  background: #f8fafc;
+  border-color: #e2e8f0;
+  opacity: 0.78;
+}
+
+.coupon-card-ticket.is-ineligible:hover {
+  border-color: #cbd5e1;
+  background: #f1f5f9;
+}
+
+.ticket-ineligible-hint {
+  font-size: 10.5px;
+  color: #b45309;
+  font-weight: 600;
+  line-height: 1.25;
+}
+
 .ticket-left {
   display: flex;
   flex-direction: column;
@@ -8708,6 +8995,14 @@ const formatDate = (dateStr) => {
   background: #10b981;
   color: #ffffff;
   border-color: #10b981;
+}
+
+.btn-ticket-use.ineligible,
+.btn-ticket-use:disabled {
+  background: #e2e8f0;
+  color: #64748b;
+  border-color: #cbd5e1;
+  cursor: not-allowed;
 }
 
 /* Empty notice */
@@ -13050,6 +13345,15 @@ const formatDate = (dateStr) => {
 .btn-warning-stay, .btn-warning-apply { padding: 10px 17px; border-radius: 9px; font-weight: 700; cursor: pointer; }
 .btn-warning-stay { background: #fff; color: #64748b; border: 1px solid #cbd5e1; }
 .btn-warning-apply { background: #b45309; color: #fff; border: 1px solid #b45309; }
+.price-change-list { display: flex; flex-direction: column; gap: 8px; margin-top: 14px; max-height: 220px; overflow-y: auto; }
+.price-change-item-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 12px; border: 1px solid #e2e8f0; border-radius: 9px; background: #f8fafc; }
+.pc-item-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.pc-item-info strong { font-size: 13.5px; color: #0f172a; }
+.pc-item-info span { font-size: 12px; color: #64748b; }
+.pc-item-prices { display: flex; align-items: center; gap: 6px; white-space: nowrap; flex-shrink: 0; }
+.pc-old-price { font-size: 12.5px; color: #94a3b8; text-decoration: line-through; }
+.pc-arrow { color: #d97706; font-weight: 800; }
+.pc-new-price { font-size: 14px; color: #dc2626; }
 @media (max-width: 600px) { .cart-voucher-compare { grid-template-columns: 1fr; } .cart-voucher-arrow { transform: rotate(90deg); } .cart-voucher-warning-actions { flex-direction: column-reverse; } }
 
 /* Card mobile kiểu sàn thương mại điện tử: không ép bảng desktop vào màn nhỏ. */

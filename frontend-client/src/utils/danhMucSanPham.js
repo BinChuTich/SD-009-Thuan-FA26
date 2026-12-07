@@ -95,7 +95,10 @@ let cacheTimestamp = 0
 
 const CACHE_TTL_MS = 30000 // 30s cache
 
-
+export function clearSalesMapCache() {
+  cachedSalesMap = null
+  cacheTimestamp = 0
+}
 
 /**
 

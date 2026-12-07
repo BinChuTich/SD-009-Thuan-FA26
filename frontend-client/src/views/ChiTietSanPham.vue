@@ -8,7 +8,7 @@ import api from '@/api'
 
 import { formatCurrency } from '@/utils/dinhDang.js'
 
-import { addToCart, setCheckoutItems, cartItems, cartCount, NEUTRAL_PRODUCT_PLACEHOLDER, resolveProductImageUrl } from '@/utils/luuTruGioHang.js'
+import { addToCart, setCheckoutItems, cartItems, cartCount, saveCart, NEUTRAL_PRODUCT_PLACEHOLDER, resolveProductImageUrl } from '@/utils/luuTruGioHang.js'
 
 import { getProductById, MOCK_PRODUCTS_CATALOG, getProductSalesMap, attachSalesCountToProducts, getMergedProducts } from '@/utils/danhMucSanPham.js'
 
@@ -69,9 +69,13 @@ const triggerToast = (msg) => {
 
 
 
-const loadProductData = async (id) => {
+const loadProductData = async (id, { silent = false } = {}) => {
 
-  loading.value = true
+  if (!silent) {
+
+    loading.value = true
+
+  }
 
   try {
 
@@ -219,6 +223,33 @@ const loadProductData = async (id) => {
 
       variants.value = varData
 
+      // Đồng bộ lại tồn kho và trạng thái ngừng kinh doanh cho các biến thể của sản phẩm này đang có trong giỏ hàng
+      if (Array.isArray(varData) && varData.length > 0 && Array.isArray(cartItems.value) && cartItems.value.length > 0) {
+        let cartSynced = false
+        const prodStopped = prodData && prodData.trangThai != null && Number(prodData.trangThai) === 0
+        varData.forEach(v => {
+          const cartItem = cartItems.value.find(c => String(c.variantId) === String(v.id))
+          if (cartItem) {
+            const freshStock = Number(v.soLuongTon != null ? v.soLuongTon : (v.soLuong != null ? v.soLuong : 0))
+            const varStopped = v.trangThai != null && Number(v.trangThai) === 0
+            const stopped = prodStopped || varStopped
+            if (cartItem.maxStock !== freshStock) {
+              cartItem.maxStock = freshStock
+              cartSynced = true
+            }
+            if (Boolean(cartItem.isDiscontinued) !== stopped) {
+              cartItem.isDiscontinued = stopped
+              cartSynced = true
+            }
+            if (freshStock > 0 && cartItem.quantity > freshStock) {
+              cartItem.quantity = freshStock
+              cartSynced = true
+            }
+          }
+        })
+        if (cartSynced) saveCart()
+      }
+
       if (campaignTimer) clearInterval(campaignTimer)
 
       updateCampaignTimer()
@@ -324,39 +355,48 @@ const loadProductData = async (id) => {
 
     allImages.value = imgs
     colorImageIndexMap.value = colorToImgIndex
-    activeImgIndex.value = 0
+    if (!silent) {
+      activeImgIndex.value = 0
+    }
 
 
 
-    // Mặc định chọn biến thể: Ưu tiên màu được truyền qua query params (?color=...)
+    // Mặc định chọn biến thể: Khi silent refresh, giữ nguyên màu/size hiện tại để không làm mất trạng thái biến thể đang xem
     if (varData.length > 0) {
-      const activeVars = varData.filter(v => Number(v.trangThai ?? 1) === 1)
-      const targetColorParam = route.query.color || route.query.mauSac
-      let chosenVar = null
+      const keepCurrentSelection = silent
+        && selectedColorId.value != null
+        && selectedSizeId.value != null
+        && varData.some(v => v.idMauSac === selectedColorId.value && v.idKichCo === selectedSizeId.value)
 
-      if (targetColorParam) {
-        const normalizedTarget = String(targetColorParam).trim().toLowerCase()
-        const varsForColor = activeVars.filter(v => {
-          const cName = (v.tenMauSac || v.mauSac || '').toLowerCase()
-          return cName.includes(normalizedTarget) || normalizedTarget.includes(cName)
-        })
-        if (varsForColor.length > 0) {
-          chosenVar = varsForColor.find(v => (v.soLuongTon || v.soLuong || 0) > 0) || varsForColor[0]
+      if (!keepCurrentSelection) {
+        const activeVars = varData.filter(v => Number(v.trangThai ?? 1) === 1)
+        const targetColorParam = route.query.color || route.query.mauSac
+        let chosenVar = null
+
+        if (targetColorParam) {
+          const normalizedTarget = String(targetColorParam).trim().toLowerCase()
+          const varsForColor = activeVars.filter(v => {
+            const cName = (v.tenMauSac || v.mauSac || '').toLowerCase()
+            return cName.includes(normalizedTarget) || normalizedTarget.includes(cName)
+          })
+          if (varsForColor.length > 0) {
+            chosenVar = varsForColor.find(v => (v.soLuongTon || v.soLuong || 0) > 0) || varsForColor[0]
+          }
         }
-      }
 
-      if (!chosenVar) {
-        chosenVar = activeVars.find(v => (v.soLuongTon || v.soLuong || 0) > 0) || activeVars[0] || varData[0]
-      }
+        if (!chosenVar) {
+          chosenVar = activeVars.find(v => (v.soLuongTon || v.soLuong || 0) > 0) || activeVars[0] || varData[0]
+        }
 
-      selectedColorId.value = chosenVar.idMauSac
-      selectedSizeId.value = chosenVar.idKichCo
+        selectedColorId.value = chosenVar.idMauSac
+        selectedSizeId.value = chosenVar.idKichCo
 
-      if (colorToImgIndex.has(chosenVar.idMauSac)) {
-        activeImgIndex.value = colorToImgIndex.get(chosenVar.idMauSac)
-      } else if (chosenVar.anhDaiDien) {
-        const foundIdx = allImages.value.indexOf(chosenVar.anhDaiDien)
-        if (foundIdx !== -1) activeImgIndex.value = foundIdx
+        if (colorToImgIndex.has(chosenVar.idMauSac)) {
+          activeImgIndex.value = colorToImgIndex.get(chosenVar.idMauSac)
+        } else if (chosenVar.anhDaiDien) {
+          const foundIdx = allImages.value.indexOf(chosenVar.anhDaiDien)
+          if (foundIdx !== -1) activeImgIndex.value = foundIdx
+        }
       }
     }
 
@@ -831,133 +871,176 @@ const selectedSizeName = computed(() => {
 
 
 
-const handleAddToCart = () => {
+const addingToCart = ref(false)
+
+const refreshAndValidateCurrentVariantForCart = async () => {
+  if (!product.value || !currentVariant.value) {
+    triggerToast('Vui lòng chọn màu sắc và kích cỡ!')
+    return null
+  }
+
+  try {
+    const [resProd, resVar] = await Promise.all([
+      api.get(`/api/san-pham/${product.value.id}`, { params: { _ts: Date.now() } }),
+      api.get(`/api/chi-tiet-san-pham/${currentVariant.value.id}`, { params: { _ts: Date.now() } })
+    ])
+    const freshProd = resProd.data
+    const freshVar = resVar.data
+
+    if (freshProd && freshProd.trangThai != null) {
+      product.value.trangThai = freshProd.trangThai
+    }
+    if (freshVar) {
+      const target = variants.value.find(v => String(v.id) === String(freshVar.id))
+      if (target) {
+        if (freshVar.trangThai != null) target.trangThai = freshVar.trangThai
+        if (freshVar.soLuong != null) {
+          target.soLuong = freshVar.soLuong
+          target.soLuongTon = freshVar.soLuong
+        }
+        if (freshVar.giaBan != null) target.giaBan = freshVar.giaBan
+        if (freshVar.coGiamGia != null) target.coGiamGia = freshVar.coGiamGia
+        if (freshVar.giaSauGiam != null) target.giaSauGiam = freshVar.giaSauGiam
+        if (freshVar.phanTramGiam != null) target.phanTramGiam = freshVar.phanTramGiam
+        if (freshVar.tenDotGiamGia != null) target.tenDotGiamGia = freshVar.tenDotGiamGia
+      }
+      if (freshVar.trangThaiSanPham != null) {
+        product.value.trangThai = freshVar.trangThaiSanPham
+      }
+    }
+  } catch (e) {
+    // Nếu mạng tạm gián đoạn, tiếp tục kiểm tra theo dữ liệu hiện có trên màn hình
+  }
 
   if (isCurrentVariantDiscontinued.value) {
-
+    const existingInCart = cartItems.value.find(item => String(item.variantId) === String(currentVariant.value.id))
+    if (existingInCart) {
+      existingInCart.isDiscontinued = true
+      saveCart()
+    }
     triggerToast('Sản phẩm hoặc biến thể này đã ngừng kinh doanh!')
-
-    return
-
+    return null
   }
 
-  if (!currentVariant.value) {
-
-    triggerToast('Vui lòng chọn màu sắc và kích cỡ!')
-
-    return
-
-  }
-
-  if (currentStock.value <= 0) {
-
-    triggerToast('Biến thể này hiện đã hết hàng trong kho!')
-
-    return
-
-  }
-
-
-
-  const rawStock = currentVariant.value.soLuongTon != null ? currentVariant.value.soLuongTon : (currentVariant.value.soLuong != null ? currentVariant.value.soLuong : 99)
-  const maxStock = Number(rawStock)
+  const rawStock = currentVariant.value.soLuongTon != null
+    ? currentVariant.value.soLuongTon
+    : (currentVariant.value.soLuong != null ? currentVariant.value.soLuong : 0)
+  const freshStock = Math.max(0, Number(rawStock))
   const existingInCart = cartItems.value.find(item => String(item.variantId) === String(currentVariant.value.id))
-  if (existingInCart && existingInCart.quantity >= maxStock) {
-    triggerToast(`Trong giỏ đã có đủ ${existingInCart.quantity}/${maxStock} sản phẩm của màu và size này.`)
-    return
+
+  if (freshStock <= 0) {
+    if (existingInCart) {
+      existingInCart.maxStock = 0
+      saveCart()
+    }
+    quantity.value = 0
+    triggerToast('Biến thể này hiện đã hết hàng trong kho!')
+    return null
+  }
+
+  if (existingInCart) {
+    existingInCart.maxStock = freshStock
+    if (existingInCart.quantity > freshStock) {
+      existingInCart.quantity = freshStock
+      saveCart()
+      quantity.value = Math.min(Math.max(1, Number(quantity.value) || 1), freshStock)
+      triggerToast(`Số lượng tồn kho vừa thay đổi, hiện chỉ còn ${freshStock} sản phẩm. Số lượng trong giỏ hàng đã được cập nhật về tối đa ${freshStock} sản phẩm.`)
+      return null
+    }
+    saveCart()
+    if (existingInCart.quantity >= freshStock) {
+      triggerToast(`Kho hiện còn ${freshStock} sản phẩm và trong giỏ hàng của bạn đã có đủ ${freshStock} sản phẩm của màu và size này.`)
+      return null
+    }
   }
 
   const existingQty = Number(existingInCart?.quantity || 0)
   const requestedQty = Math.max(1, Number(quantity.value) || 1)
-  const canAdd = Math.max(0, maxStock - existingQty)
-  if (existingQty + requestedQty > maxStock) {
-    triggerToast(`Trong giỏ đã có ${existingQty} sản phẩm. Kho còn ${maxStock}, bạn chỉ có thể thêm tối đa ${canAdd} sản phẩm nữa.`)
-    return
+  const canAdd = Math.max(0, freshStock - existingQty)
+  if (existingQty + requestedQty > freshStock) {
+    quantity.value = Math.max(1, canAdd)
+    triggerToast(`Kho hiện còn ${freshStock} sản phẩm (trong giỏ đã có ${existingQty}). Bạn chỉ có thể thêm tối đa ${canAdd} sản phẩm nữa.`)
+    return null
   }
 
-  const ok = addToCart(product.value, currentVariant.value, quantity.value)
-  if (ok) {
-    const colName = selectedColorName.value || currentVariant.value?.tenMauSac || ''
-    const sizeName = selectedSizeName.value || currentVariant.value?.tenKichThuoc || ''
+  return { freshStock, requestedQty }
+}
 
-    // Lấy số lượng thực tế của biến thể này trong giỏ hàng sau khi ấn thêm
-    const inCart = cartItems.value.find(item => String(item.variantId) === String(currentVariant.value.id))
-    const currentQtyInCart = inCart ? inCart.quantity : quantity.value
+const handleAddToCart = async () => {
 
-    addedItemInfo.value = {
-      name: product.value?.tenSanPham || 'Sản phẩm',
-      variant: colName && sizeName ? `${colName} / ${sizeName}` : (colName || sizeName || 'Tiêu chuẩn'),
-      price: currentPrice.value,
-      originalPrice: originalPrice.value,
-      image: currentVariant.value?.anhDaiDien || activeImage.value || '',
-      quantity: currentQtyInCart
+  if (addingToCart.value) return
+  addingToCart.value = true
+
+  try {
+
+    const check = await refreshAndValidateCurrentVariantForCart()
+    if (!check) return
+
+    const ok = addToCart(product.value, currentVariant.value, check.requestedQty)
+    if (ok) {
+      const colName = selectedColorName.value || currentVariant.value?.tenMauSac || ''
+      const sizeName = selectedSizeName.value || currentVariant.value?.tenKichThuoc || ''
+
+      // Lấy số lượng thực tế của biến thể này trong giỏ hàng sau khi ấn thêm
+      const inCart = cartItems.value.find(item => String(item.variantId) === String(currentVariant.value.id))
+      const currentQtyInCart = inCart ? inCart.quantity : check.requestedQty
+
+      addedItemInfo.value = {
+        name: product.value?.tenSanPham || 'Sản phẩm',
+        variant: colName && sizeName ? `${colName} / ${sizeName}` : (colName || sizeName || 'Tiêu chuẩn'),
+        price: currentPrice.value,
+        originalPrice: originalPrice.value,
+        image: currentVariant.value?.anhDaiDien || activeImage.value || '',
+        quantity: currentQtyInCart
+      }
+
+      // Hiển thị modal và kéo dài timer tự đóng khi người dùng ấn thêm liên tục
+      showCartSuccessModal.value = true
+      if (cartSuccessTimer) clearTimeout(cartSuccessTimer)
+      cartSuccessTimer = setTimeout(() => {
+        showCartSuccessModal.value = false
+      }, 3500)
     }
 
-    // Hiển thị modal và kéo dài timer tự đóng khi người dùng ấn thêm liên tục
-    showCartSuccessModal.value = true
-    if (cartSuccessTimer) clearTimeout(cartSuccessTimer)
-    cartSuccessTimer = setTimeout(() => {
-      showCartSuccessModal.value = false
-    }, 3500)
+  } finally {
+    addingToCart.value = false
   }
 
 }
 
 
 
-const handleBuyNow = () => {
+const handleBuyNow = async () => {
 
-  if (isCurrentVariantDiscontinued.value) {
+  if (addingToCart.value) return
+  addingToCart.value = true
 
-    triggerToast('Sản phẩm hoặc biến thể này đã ngừng kinh doanh!')
+  try {
 
-    return
+    const check = await refreshAndValidateCurrentVariantForCart()
+    if (!check) return
 
+    addToCart(product.value, currentVariant.value, check.requestedQty)
+
+    const itemToBuy = cartItems.value.find(i => String(i.variantId) === String(currentVariant.value.id))
+
+    if (itemToBuy) {
+
+      setCheckoutItems([{
+
+        ...itemToBuy,
+
+        quantity: check.requestedQty
+
+      }])
+
+    }
+
+    router.push('/thanh-toan')
+
+  } finally {
+    addingToCart.value = false
   }
-
-  if (!currentVariant.value) {
-
-    triggerToast('Vui lòng chọn màu sắc và kích cỡ!')
-
-    return
-
-  }
-
-  if (currentStock.value <= 0) {
-
-    triggerToast('Biến thể này hiện đã hết hàng trong kho!')
-
-    return
-
-  }
-
-  const existingInCart = cartItems.value.find(item => String(item.variantId) === String(currentVariant.value.id))
-  const existingQty = Number(existingInCart?.quantity || 0)
-  const requestedQty = Math.max(1, Number(quantity.value) || 1)
-  if (existingQty + requestedQty > Number(currentStock.value)) {
-    triggerToast(`Trong giỏ đã có ${existingQty} sản phẩm. Bạn chỉ có thể mua thêm tối đa ${Math.max(0, Number(currentStock.value) - existingQty)} sản phẩm nữa.`)
-    return
-  }
-
-
-
-  addToCart(product.value, currentVariant.value, quantity.value)
-
-  const itemToBuy = cartItems.value.find(i => String(i.variantId) === String(currentVariant.value.id))
-
-  if (itemToBuy) {
-
-    setCheckoutItems([{
-
-      ...itemToBuy,
-
-      quantity: quantity.value
-
-    }])
-
-  }
-
-  router.push('/thanh-toan')
 
 }
 
@@ -1040,13 +1123,15 @@ watch(() => route.params.id, (newId) => {
 })
 
 let lastAutoRefreshAt = 0
+let productLivePollTimer = null
+
 const refreshProductAfterAdminUpdate = () => {
   if (document.visibilityState !== 'visible' || !route.params.id) return
   const now = Date.now()
   // focus và visibilitychange thường chạy liền nhau, chỉ cần tải lại một lần.
   if (now - lastAutoRefreshAt < 1000) return
   lastAutoRefreshAt = now
-  loadProductData(route.params.id)
+  loadProductData(route.params.id, { silent: true })
 }
 
 
@@ -1061,12 +1146,21 @@ onMounted(() => {
 
   window.addEventListener('focus', refreshProductAfterAdminUpdate)
   document.addEventListener('visibilitychange', refreshProductAfterAdminUpdate)
+  productLivePollTimer = setInterval(() => {
+    if (document.visibilityState === 'visible' && route.params.id && !showCartSuccessModal.value && !addingToCart.value) {
+      loadProductData(route.params.id, { silent: true })
+    }
+  }, 5000)
 
 })
 
 onUnmounted(() => {
 
   if (campaignTimer) clearInterval(campaignTimer)
+  if (productLivePollTimer) {
+    clearInterval(productLivePollTimer)
+    productLivePollTimer = null
+  }
 
   window.removeEventListener('focus', refreshProductAfterAdminUpdate)
   document.removeEventListener('visibilitychange', refreshProductAfterAdminUpdate)

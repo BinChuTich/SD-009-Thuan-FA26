@@ -540,6 +540,7 @@ public class ChiTietSanPhamService {
                 .soLuong(ct.getSoLuong())
                 .giaBan(ct.getGiaBan())
                 .trangThai(ct.getTrangThai())
+                .trangThaiSanPham(ct.getIdSanPham() != null ? ct.getIdSanPham().getTrangThai() : 1)
                 .ngayTao(ct.getNgayTao())
                 .anhDaiDien(anhDaiDien)
                 .coGiamGia(coGiamGia)

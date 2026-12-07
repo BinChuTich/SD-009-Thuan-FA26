@@ -20,6 +20,7 @@ public class ChiTietSanPhamResponse {
     private Integer soLuong;
     private BigDecimal giaBan;
     private Integer trangThai;
+    private Integer trangThaiSanPham;
     private Instant ngayTao;
     private String anhDaiDien;
 
@@ -33,6 +34,10 @@ public class ChiTietSanPhamResponse {
     }
 
     public ChiTietSanPhamResponse(Long id, Long idSanPham, String maSanPham, String tenSanPham, Long idKichCo, String tenKichCo, Long idMauSac, String tenMauSac, String maHex, String maChiTietSanPham, Integer soLuong, BigDecimal giaBan, Integer trangThai, Instant ngayTao, String anhDaiDien, Boolean coGiamGia, BigDecimal giaSauGiam, BigDecimal phanTramGiam, String tenDotGiamGia) {
+        this(id, idSanPham, maSanPham, tenSanPham, idKichCo, tenKichCo, idMauSac, tenMauSac, maHex, maChiTietSanPham, soLuong, giaBan, trangThai, null, ngayTao, anhDaiDien, coGiamGia, giaSauGiam, phanTramGiam, tenDotGiamGia);
+    }
+
+    public ChiTietSanPhamResponse(Long id, Long idSanPham, String maSanPham, String tenSanPham, Long idKichCo, String tenKichCo, Long idMauSac, String tenMauSac, String maHex, String maChiTietSanPham, Integer soLuong, BigDecimal giaBan, Integer trangThai, Integer trangThaiSanPham, Instant ngayTao, String anhDaiDien, Boolean coGiamGia, BigDecimal giaSauGiam, BigDecimal phanTramGiam, String tenDotGiamGia) {
         this.id = id;
         this.idSanPham = idSanPham;
         this.maSanPham = maSanPham;
@@ -46,6 +51,7 @@ public class ChiTietSanPhamResponse {
         this.soLuong = soLuong;
         this.giaBan = giaBan;
         this.trangThai = trangThai;
+        this.trangThaiSanPham = trangThaiSanPham;
         this.ngayTao = ngayTao;
         this.anhDaiDien = anhDaiDien;
         this.coGiamGia = coGiamGia;
@@ -93,6 +99,9 @@ public class ChiTietSanPhamResponse {
     public Integer getTrangThai() { return trangThai; }
     public void setTrangThai(Integer trangThai) { this.trangThai = trangThai; }
 
+    public Integer getTrangThaiSanPham() { return trangThaiSanPham; }
+    public void setTrangThaiSanPham(Integer trangThaiSanPham) { this.trangThaiSanPham = trangThaiSanPham; }
+
     public Instant getNgayTao() { return ngayTao; }
     public void setNgayTao(Instant ngayTao) { this.ngayTao = ngayTao; }
 
@@ -129,6 +138,7 @@ public class ChiTietSanPhamResponse {
         private Integer soLuong;
         private BigDecimal giaBan;
         private Integer trangThai;
+        private Integer trangThaiSanPham;
         private Instant ngayTao;
         private String anhDaiDien;
         private Boolean coGiamGia;
@@ -149,6 +159,7 @@ public class ChiTietSanPhamResponse {
         public Builder soLuong(Integer soLuong) { this.soLuong = soLuong; return this; }
         public Builder giaBan(BigDecimal giaBan) { this.giaBan = giaBan; return this; }
         public Builder trangThai(Integer trangThai) { this.trangThai = trangThai; return this; }
+        public Builder trangThaiSanPham(Integer trangThaiSanPham) { this.trangThaiSanPham = trangThaiSanPham; return this; }
         public Builder ngayTao(Instant ngayTao) { this.ngayTao = ngayTao; return this; }
         public Builder anhDaiDien(String anhDaiDien) { this.anhDaiDien = anhDaiDien; return this; }
         public Builder coGiamGia(Boolean coGiamGia) { this.coGiamGia = coGiamGia; return this; }
@@ -157,7 +168,7 @@ public class ChiTietSanPhamResponse {
         public Builder tenDotGiamGia(String tenDotGiamGia) { this.tenDotGiamGia = tenDotGiamGia; return this; }
 
         public ChiTietSanPhamResponse build() {
-            return new ChiTietSanPhamResponse(id, idSanPham, maSanPham, tenSanPham, idKichCo, tenKichCo, idMauSac, tenMauSac, maHex, maChiTietSanPham, soLuong, giaBan, trangThai, ngayTao, anhDaiDien, coGiamGia, giaSauGiam, phanTramGiam, tenDotGiamGia);
+            return new ChiTietSanPhamResponse(id, idSanPham, maSanPham, tenSanPham, idKichCo, tenKichCo, idMauSac, tenMauSac, maHex, maChiTietSanPham, soLuong, giaBan, trangThai, trangThaiSanPham, ngayTao, anhDaiDien, coGiamGia, giaSauGiam, phanTramGiam, tenDotGiamGia);
         }
     }
 }

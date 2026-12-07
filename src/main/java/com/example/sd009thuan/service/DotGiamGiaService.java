@@ -21,6 +21,7 @@ import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.NoSuchElementException;
 import java.util.Optional;
 import java.util.Set;
 
@@ -319,6 +320,9 @@ public class DotGiamGiaService {
         if (dotGiamGia.getMaDotGiamGia() == null || dotGiamGia.getMaDotGiamGia().trim().isEmpty()) {
             dotGiamGia.setMaDotGiamGia("DGG" + (System.currentTimeMillis() % 100000));
         }
+        dotGiamGia.setMoTa(dotGiamGia.getMoTa() != null && !dotGiamGia.getMoTa().trim().isEmpty()
+                ? dotGiamGia.getMoTa().trim()
+                : null);
         if (dotGiamGia.getTrangThai() == null) {
             dotGiamGia.setTrangThai(1);
         }
@@ -331,14 +335,16 @@ public class DotGiamGiaService {
     public DotGiamGia update(Long id, DotGiamGia moi) {
         validateDotGiamGia(moi, id);
         DotGiamGia cu = dotGiamGiaRepository.findById(id)
-                .orElseThrow(() -> new RuntimeException("Không tìm thấy đợt giảm giá với ID: " + id));
+                .orElseThrow(() -> new NoSuchElementException("Không tìm thấy đợt giảm giá với ID: " + id));
 
-        cu.setMaDotGiamGia(moi.getMaDotGiamGia());
+        if (moi.getMaDotGiamGia() != null && !moi.getMaDotGiamGia().trim().isEmpty()) {
+            cu.setMaDotGiamGia(moi.getMaDotGiamGia().trim());
+        }
         cu.setTenDotGiamGia(moi.getTenDotGiamGia());
         cu.setPhanTramGiam(moi.getPhanTramGiam());
         cu.setNgayBatDau(moi.getNgayBatDau());
         cu.setNgayKetThuc(moi.getNgayKetThuc());
-        cu.setMoTa(moi.getMoTa());
+        cu.setMoTa(moi.getMoTa() != null && !moi.getMoTa().trim().isEmpty() ? moi.getMoTa().trim() : null);
         if (moi.getTrangThai() != null) {
             cu.setTrangThai(moi.getTrangThai());
         }
@@ -346,6 +352,7 @@ public class DotGiamGiaService {
         DotGiamGia saved = dotGiamGiaRepository.save(cu);
         if (moi.getChiTietSanPhamIds() != null || moi.getSanPhamIds() != null) {
             chiTietDotGiamGiaRepository.deleteByIdDotGiamGiaId(id);
+            chiTietDotGiamGiaRepository.flush();
             saveChiTiet(saved, moi.getChiTietSanPhamIds(), moi.getSanPhamIds());
         }
         return saved;

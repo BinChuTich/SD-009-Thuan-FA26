@@ -243,7 +243,11 @@ const loadProducts = async () => {
       await attachSalesCountToProducts(mergedList)
     } catch (e) {}
 
-    products.value = mergedList.filter(p => Number(p.tongSoLuong ?? p.soLuongTon ?? 0) > 0)
+    products.value = mergedList.filter(p =>
+      Number(p.trangThai ?? 1) === 1
+      && (!p.variants || p.variants.length === 0 || p.variants.some(v => Number(v.trangThai ?? 1) === 1))
+      && Number(p.tongSoLuong ?? p.soLuongTon ?? 0) > 0
+    )
   } catch (err) {
     console.error('Lỗi tải sản phẩm:', err)
   } finally {

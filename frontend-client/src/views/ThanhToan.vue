@@ -215,10 +215,40 @@ const loadVouchers = async () => {
       return Number(a.hoaDonToiThieu || 0) - Number(b.hoaDonToiThieu || 0)
     })
     initialVoucherSnapshots.value = Object.fromEntries(list.map(v => [String(v.id), JSON.parse(JSON.stringify(v))]))
+    reconcileAppliedVoucher({ forceBestIfEmpty: !appliedVoucher.value })
   } catch (err) {
     console.warn('Lỗi tải danh sách voucher:', err)
   }
 }
+
+const reconcileAppliedVoucher = ({ forceBestIfEmpty = false } = {}) => {
+  const best = findBestLiveVoucher(availableVouchers.value)
+  if (!appliedVoucher.value) {
+    if (forceBestIfEmpty && best) {
+      appliedVoucher.value = toAppliedVoucher(best)
+    }
+    return
+  }
+  const liveCurrent = availableVouchers.value.find(v =>
+    String(v.id) === String(appliedVoucher.value.id)
+      || String(v.maPhieuGiamGia || '') === String(appliedVoucher.value.code || '')
+  )
+  const source = liveCurrent || appliedVoucher.value.raw || appliedVoucher.value
+  const validNow = source && checkoutSubtotal.value > 0
+    && Number(source.hoaDonToiThieu || 0) <= checkoutSubtotal.value
+    && calculateVoucherDiscount(source, checkoutSubtotal.value) > 0
+    && (!liveCurrent || isVoucherUsableForCheckout(liveCurrent))
+  if (!validNow) {
+    appliedVoucher.value = best ? toAppliedVoucher(best) : null
+    if (!appliedVoucher.value) {
+      sessionStorage.removeItem('fftshirt_checkout_voucher')
+    }
+  }
+}
+
+watch(checkoutSubtotal, () => {
+  reconcileAppliedVoucher({ forceBestIfEmpty: false })
+})
 
 function isPercentVoucher(v) {
   if (!v) return false

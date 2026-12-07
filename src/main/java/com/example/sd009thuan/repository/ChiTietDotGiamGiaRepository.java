@@ -15,7 +15,7 @@ public interface ChiTietDotGiamGiaRepository extends JpaRepository<ChiTietDotGia
 
     List<ChiTietDotGiamGia> findByIdDotGiamGia_Id(Long idDotGiamGia);
 
-    @Modifying
+    @Modifying(flushAutomatically = true)
     @Query("DELETE FROM ChiTietDotGiamGia ct WHERE ct.idDotGiamGia.id = :idDotGiamGia")
     void deleteByIdDotGiamGiaId(@Param("idDotGiamGia") Long idDotGiamGia);
 

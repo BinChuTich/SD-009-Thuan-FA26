@@ -20,6 +20,7 @@ public class ChiTietDotGiamGia {
     @NotNull
     @ManyToOne(fetch = FetchType.LAZY, optional = false)
     @JoinColumn(name = "id_dot_giam_gia", nullable = false)
+    @JsonIgnoreProperties({"hibernateLazyInitializer", "handler", "chiTietDotGiamGias"})
     private DotGiamGia idDotGiamGia;
 
     @NotNull
