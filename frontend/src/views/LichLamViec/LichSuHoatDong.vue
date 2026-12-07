@@ -269,16 +269,7 @@
           >
             ‹
           </button>
-          <button
-            v-for="p in visiblePages"
-            :key="p"
-            type="button"
-            class="pg-btn"
-            :class="{ active: p === pagination.page }"
-            @click="goToPage(p)"
-          >
-            {{ p + 1 }}
-          </button>
+          <AdminPageNumbers :current="pagination.page" :total="pagination.totalPages" @select="goToPage" />
           <button
             type="button"
             class="pg-btn"
@@ -671,7 +662,7 @@
                   <th style="width: 40px; text-align: center">STT</th>
                   <th style="width: 110px">MÃ HĐ</th>
                   <th>KHÁCH HÀNG</th>
-                  <th style="text-align: center; width: 100px">HÌNH THỨC</th>
+                  <th class="receipt-payment-col">HÌNH THỨC</th>
                   <th style="text-align: right; width: 120px">TỔNG TIỀN</th>
                   <th style="text-align: center; width: 90px" class="no-print">XEM</th>
                 </tr>
@@ -690,7 +681,7 @@
                     </router-link>
                   </td>
                   <td>{{ hd.tenKhachHang || 'Khách lẻ' }}</td>
-                  <td style="text-align: center">
+                  <td class="receipt-payment-col">
                     <span class="badge-mini-pay">{{ hd.hinhThucThanhToan || 'Tiền mặt' }}</span>
                   </td>
                   <td style="text-align: right" class="font-bold">
@@ -1941,24 +1932,53 @@ onMounted(async () => {
 
 /* Modal Biên Bản Giao Ca & Print */
 .modal-receipt {
-  max-width: 600px;
-  width: 95%;
+  width: min(780px, calc(100vw - 48px));
+  max-width: 780px;
+  max-height: min(88vh, 860px);
+  border: 1px solid #e4ddd3;
+  border-radius: 16px;
+  box-shadow: 0 24px 70px rgba(15, 23, 42, 0.24);
+}
+
+.modal-receipt .modal-header-clean,
+.modal-receipt .modal-footer-clean {
+  flex: 0 0 auto;
+  position: relative;
+  z-index: 2;
+}
+
+.modal-receipt .modal-header-clean {
+  padding: 0.9rem 1.4rem;
+  background: linear-gradient(135deg, #f9fafb 0%, #f5f1eb 100%);
+}
+
+.modal-receipt .modal-footer-clean {
+  padding: 0.8rem 1.4rem;
+}
+
+.modal-receipt .printable-receipt {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
 }
 
 .printable-receipt {
-  padding: 1.5rem 1.8rem;
-  background: #ffffff;
+  padding: 1.25rem 1.65rem 1.5rem;
+  background: linear-gradient(180deg, #ffffff 0%, #fffdf9 100%);
   color: #1f2937;
   font-family: inherit;
 }
 
 .receipt-header {
   text-align: center;
-  margin-bottom: 1rem;
+  margin: 0 auto 0.8rem;
+  padding: 0.25rem 1rem 0.85rem;
+  border-bottom: 1px solid #eee6dc;
 }
 
 .receipt-brand {
-  font-size: 1.5rem;
+  font-size: 1.3rem;
   font-weight: 800;
   color: #3b2c21;
   letter-spacing: 2px;
@@ -2081,6 +2101,50 @@ onMounted(async () => {
   padding-top: 1rem;
 }
 
+@media (max-width: 640px) {
+  .modal-backdrop-clean {
+    padding: 10px;
+    align-items: center;
+  }
+
+  .modal-receipt {
+    width: 100%;
+    max-height: calc(100dvh - 20px);
+    border-radius: 12px;
+  }
+
+  .modal-receipt .modal-header-clean,
+  .modal-receipt .modal-footer-clean {
+    padding: 0.75rem 1rem;
+  }
+
+  .printable-receipt {
+    padding: 1rem;
+  }
+
+  .receipt-meta-row {
+    align-items: flex-start;
+    gap: 12px;
+  }
+
+  .receipt-meta-row .meta-val {
+    max-width: 62%;
+    text-align: right;
+  }
+
+  .receipt-invoices-wrap {
+    overflow-x: auto;
+  }
+
+  .receipt-inner-table {
+    min-width: 610px;
+  }
+
+  .receipt-signatures {
+    margin-top: 1.25rem;
+  }
+}
+
 .sig-col {
   text-align: center;
   display: flex;
@@ -2168,12 +2232,23 @@ onMounted(async () => {
   text-decoration: underline;
 }
 .badge-mini-pay {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   font-size: 0.72rem;
   padding: 2px 6px;
   background-color: #e0f2fe;
   color: #0369a1;
   border-radius: 4px;
   font-weight: 600;
+  white-space: nowrap;
+  word-break: keep-all;
+}
+.receipt-payment-col {
+  width: 155px;
+  min-width: 155px;
+  text-align: center !important;
+  white-space: nowrap;
 }
 .btn-receipt-action-view {
   border: 1px solid #cbd5e1;

@@ -9,11 +9,14 @@ import com.example.sd009thuan.entity.NhanVien;
 import com.example.sd009thuan.repository.CaLamViecRepository;
 import com.example.sd009thuan.repository.LichLamViecRepository;
 import com.example.sd009thuan.repository.NhanVienRepository;
+import com.example.sd009thuan.service.EmailService;
 import com.example.sd009thuan.service.LichLamViecService;
 import org.apache.poi.ss.usermodel.*;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.io.ByteArrayOutputStream;
@@ -32,14 +35,17 @@ public class LichLamViecServiceImpl implements LichLamViecService {
     private final LichLamViecRepository lichLamViecRepository;
     private final NhanVienRepository nhanVienRepository;
     private final CaLamViecRepository caLamViecRepository;
+    private final EmailService emailService;
 
     public LichLamViecServiceImpl(
             LichLamViecRepository lichLamViecRepository,
             NhanVienRepository nhanVienRepository,
-            CaLamViecRepository caLamViecRepository) {
+            CaLamViecRepository caLamViecRepository,
+            EmailService emailService) {
         this.lichLamViecRepository = lichLamViecRepository;
         this.nhanVienRepository = nhanVienRepository;
         this.caLamViecRepository = caLamViecRepository;
+        this.emailService = emailService;
     }
 
     @Override
@@ -168,6 +174,7 @@ public class LichLamViecServiceImpl implements LichLamViecService {
 
         List<String> successDates = new ArrayList<>();
         List<String> skippedReasons = new ArrayList<>();
+        List<LocalDate> assignedDates = new ArrayList<>();
 
         for (LocalDate date : req.getDanhSachNgay()) {
             if (date == null) continue;
@@ -227,9 +234,38 @@ public class LichLamViecServiceImpl implements LichLamViecService {
             }
             lichLamViecRepository.save(schedule);
             successDates.add(date.toString());
+            assignedDates.add(date);
+        }
+
+        // Gửi email thông báo lịch làm cho nhân viên (chỉ gửi sau khi lưu CSDL thành công)
+        boolean emailQueued = false;
+        if (!assignedDates.isEmpty() && nv.getEmail() != null && !nv.getEmail().isBlank()) {
+            emailQueued = true;
+            final String email = nv.getEmail();
+            final String tenNv = nv.getTenNhanVien();
+            final String maNv = nv.getMaNhanVien();
+            final String tenCa = ca.getTenCa();
+            final String maCa = ca.getMaCa();
+            final LocalTime gioBatDau = ca.getGioBatDau();
+            final LocalTime gioKetThuc = ca.getGioKetThuc();
+            final List<LocalDate> dates = List.copyOf(assignedDates);
+            final String ghiChu = req.getGhiChu();
+            Runnable sendMail = () -> emailService.sendShiftAssignmentEmail(
+                    email, tenNv, maNv, tenCa, maCa, gioBatDau, gioKetThuc, dates, ghiChu);
+            if (TransactionSynchronizationManager.isSynchronizationActive()) {
+                TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                    @Override
+                    public void afterCommit() {
+                        sendMail.run();
+                    }
+                });
+            } else {
+                sendMail.run();
+            }
         }
 
         Map<String, Object> result = new LinkedHashMap<>();
+        result.put("emailSent", emailQueued);
         result.put("successCount", successDates.size());
         result.put("skippedCount", skippedReasons.size());
         result.put("successDates", successDates);

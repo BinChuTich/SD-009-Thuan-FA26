@@ -35,7 +35,9 @@ export const resolveProductImageUrl = (raw) => {
 
   }
 
-  return `http://localhost:8080${str.startsWith('/') ? '' : '/'}${str}`
+  // Ảnh đi cùng origin với client và được Vite/reverse proxy chuyển về backend.
+  // Cách này hoạt động cả với URL public, máy khác và mạng khác.
+  return `${str.startsWith('/') ? '' : '/'}${str}`
 
 }
 
@@ -167,7 +169,11 @@ export const addToCart = (product, variant, quantity = 1) => {
 
 
 
-  const existing = cartItems.value.find(item => item.variantId === variant.id)
+  const existing = cartItems.value.find(item => String(item.variantId) === String(variant.id))
+
+  const requestedQty = Math.max(1, Number(quantity) || 1)
+  const existingQty = existing ? Math.max(0, Number(existing.quantity) || 0) : 0
+  if (existingQty + requestedQty > maxStock) return false
 
   const variantImg = variant.anhDaiDien || variant.hinhAnh || variant.duongDan || variant.image || ''
 
@@ -197,7 +203,7 @@ export const addToCart = (product, variant, quantity = 1) => {
 
   if (existing) {
 
-    existing.quantity += quantity
+    existing.quantity += requestedQty
 
     existing.maxStock = maxStock
 
@@ -253,7 +259,7 @@ export const addToCart = (product, variant, quantity = 1) => {
 
       tenDotGiamGia: campaignName,
 
-      quantity: Math.min(quantity, maxStock),
+      quantity: requestedQty,
 
       maxStock: maxStock
 

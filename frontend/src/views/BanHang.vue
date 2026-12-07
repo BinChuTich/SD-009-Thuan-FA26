@@ -22,11 +22,12 @@ import { getProvinces, getWardsByProvince } from '@/services/provincesApi.js'
 
 
 
-import { calculateGhnShippingFee } from '@/services/ghnService.js'
+import { calculateGhnShippingFee, invalidateShippingConfigCache } from '@/services/ghnService.js'
 
 
 
-import { getCurrentUser } from '@/utils/auth.js'
+import { getCurrentUser, isInViewMode } from '@/utils/auth.js'
+import { openCustomerDisplayWindow } from '@/utils/customerDisplay.js'
 import {
   showMobileScannerModal,
   mobileScannerUrl,
@@ -37,6 +38,7 @@ import {
   playChimeSound
 } from '@/utils/mobilePosSync.js'
 import { Html5Qrcode } from 'html5-qrcode'
+import { generateQrDataUrl } from '@/utils/qrcode.js'
 
 
 
@@ -104,7 +106,7 @@ const showToast = (message, type = 'success') => {
 
 
 
-  }, 2800)
+  }, type === 'warning' ? 4500 : 2800)
 
 
 
@@ -280,7 +282,7 @@ const createEmptyInvoice = (id, code) => ({
 
 
 
-  paymentMethod: 'TIEN_MAT', 
+  paymentMethod: 'TIEN_MAT',
 
 
 
@@ -552,6 +554,7 @@ const loadWaitingInvoices = async () => {
 
 
 
+    const invoiceVoucherSnapMap = getInvoiceVoucherSnapshots()
     const loadedTabs = await Promise.all(list.map(async (inv) => {
 
 
@@ -572,11 +575,14 @@ const loadWaitingInvoices = async () => {
 
 
 
+        const cartSnapMap = getCartLineSnapshots()
         const aggregatedMap = new Map()
 
         for (const ct of items) {
 
-          const ctsp = ct.idChiTietSanPham || {}
+          // API có thể trả biến thể dạng object hoặc chỉ là ID. ID biến thể là khóa chuẩn.
+          const rawCtsp = ct.idChiTietSanPham
+          const ctsp = rawCtsp && typeof rawCtsp === 'object' ? rawCtsp : {}
 
           const sp = ctsp.idSanPham || {}
 
@@ -584,23 +590,36 @@ const loadWaitingInvoices = async () => {
 
           const kc = ctsp.idKichCo || {}
 
-          const vid = ctsp.id || ct.id
+          const vid = ctsp.id || (rawCtsp != null && typeof rawCtsp !== 'object' ? rawCtsp : null) || ct.idChiTietSanPhamId || ct.variantId
 
           if (!vid) continue
 
-          const origPrice = ctsp.giaBan != null ? Number(ctsp.giaBan) : (ct.donGia != null ? Number(ct.donGia) : 0)
+          const curPrice = ct.donGia != null ? Number(ct.donGia) : (ctsp.giaBan != null ? Number(ctsp.giaBan) : 0)
+          const listGiaBan = ct.giaBanGoc != null
+            ? Number(ct.giaBanGoc)
+            : (ctsp.giaBan != null ? Number(ctsp.giaBan) : curPrice)
+          const snapKey = `${inv.id}_${vid}_${curPrice}`
+          const savedSnap = cartSnapMap[snapKey] || null
+          const inferredDiscount = !savedSnap && listGiaBan > curPrice
 
-          const curPrice = ct.donGia != null ? Number(ct.donGia) : origPrice
-
-          const hasDiscount = origPrice > curPrice
+          const origPrice = savedSnap && savedSnap.originalPrice != null
+            ? Number(savedSnap.originalPrice)
+            : (inferredDiscount ? listGiaBan : curPrice)
+          const hasDiscount = savedSnap ? Boolean(savedSnap.hasDiscount) : inferredDiscount
+          const discountText = savedSnap
+            ? String(savedSnap.discountText || '')
+            : (inferredDiscount ? `-${formatShortMoney(listGiaBan - curPrice)}` : '')
+          const discountCampaignName = savedSnap ? String(savedSnap.discountCampaignName || '') : ''
 
           const qty = ct.soLuong || 1
 
+          const itemKey = `${vid}_${curPrice}`
 
 
-          if (aggregatedMap.has(vid)) {
 
-            const ex = aggregatedMap.get(vid)
+          if (aggregatedMap.has(itemKey)) {
+
+            const ex = aggregatedMap.get(itemKey)
 
             ex.quantity += qty
 
@@ -608,15 +627,17 @@ const loadWaitingInvoices = async () => {
 
           } else {
 
-            aggregatedMap.set(vid, {
+            aggregatedMap.set(itemKey, {
+
+              cartKey: itemKey,
 
               id: vid,
 
               chiTietHoaDonId: ct.id,
 
-              code: sp.maSanPham || ctsp.maChiTietSanPham || '',
+              code: ct.maSanPham || sp.maSanPham || savedSnap?.productCode || '',
 
-              variantCode: ctsp.maChiTietSanPham || '',
+              variantCode: ct.maChiTietSanPham || ctsp.maChiTietSanPham || savedSnap?.variantCode || '',
 
               name: sp.tenSanPham || ctsp.tenSanPham || ct.tenSanPham || 'Áo Phông Cao Cấp',
 
@@ -634,7 +655,13 @@ const loadWaitingInvoices = async () => {
 
               hasDiscount: hasDiscount,
 
-              discountText: hasDiscount ? ('-' + formatShortMoney(origPrice - curPrice)) : '',
+              discountText: discountText,
+
+              discountCampaignName: discountCampaignName,
+
+              discountCampaignId: savedSnap?.discountCampaignId ?? null,
+
+              snapshotLocked: Boolean(savedSnap || inferredDiscount),
 
               quantity: qty,
 
@@ -649,6 +676,20 @@ const loadWaitingInvoices = async () => {
         }
 
         cartItems = Array.from(aggregatedMap.values())
+
+        // Nếu trong giỏ có nhiều dòng cùng 1 biến thể nhưng khác đơn giá, đánh dấu cảnh báo trên dòng thêm sau
+        const firstPriceByVariant = new Map()
+        for (const ci of cartItems) {
+          if (!firstPriceByVariant.has(ci.id)) {
+            firstPriceByVariant.set(ci.id, ci.price)
+          } else {
+            const oldP = firstPriceByVariant.get(ci.id)
+            if (Number(ci.price) !== Number(oldP)) {
+              ci.isModifiedPriceWarning = true
+              ci.previousCartPrice = Number(oldP)
+            }
+          }
+        }
 
 
 
@@ -718,7 +759,11 @@ const loadWaitingInvoices = async () => {
 
 
 
-        voucher: inv.idPhieuGiamGia || null,
+        voucher: invoiceVoucherSnapMap[inv.id]?.voucher
+          ? { ...invoiceVoucherSnapMap[inv.id].voucher, voucherSnapshotLocked: true }
+          : (inv.idPhieuGiamGia ? { ...inv.idPhieuGiamGia, voucherSnapshotLocked: true } : null),
+        chapNhanVoucherMoi: invoiceVoucherSnapMap[inv.id]?.chapNhanVoucherMoi ?? null,
+        rejectedVoucherKey: invoiceVoucherSnapMap[inv.id]?.rejectedVoucherKey || null,
 
 
 
@@ -979,6 +1024,8 @@ const addWaitingInvoice = async () => {
 
 
         voucher: null,
+        chapNhanVoucherMoi: null,
+        rejectedVoucherKey: null,
 
 
 
@@ -1534,600 +1581,368 @@ const refreshAvailableStock = () => {
 
 
 
-// Bổ sung đầy đủ thông tin (tên, màu, size, ảnh) cho các sản phẩm trong giỏ từ productList
+// Lưu vết thông tin dòng giỏ hàng (giá & đợt giảm giá tại thời điểm thêm) để không bị tự động thay đổi khi sửa giá/đợt giảm giá
+const getCartLineSnapshots = () => {
+  try {
+    const raw = localStorage.getItem('pos_cart_line_snapshots') || sessionStorage.getItem('pos_cart_line_snapshots')
+    return raw ? (JSON.parse(raw) || {}) : {}
+  } catch (e) {
+    return {}
+  }
+}
 
-
-
-const enrichCartItemsWithProductList = () => {
-
-
-
-  if (!Array.isArray(productList.value) || productList.value.length === 0) return
-
-
-
-  if (!Array.isArray(waitingInvoices.value)) return
-
-
-
-  for (const inv of waitingInvoices.value) {
-
-
-
-    if (!Array.isArray(inv.cart)) continue
-
-
-
-    for (const item of inv.cart) {
-
-
-
-      const p = findProduct(item)
-
-
-
-      if (p) {
-
-
-
-        if (!item.name || item.name === 'Áo phông' || item.name === 'Áo Phông Cao Cấp') {
-
-
-
-          item.name = p.name
-
-
-
+const saveCartLineSnapshots = () => {
+  try {
+    const map = getCartLineSnapshots()
+    if (Array.isArray(waitingInvoices.value)) {
+      const activeInvPrefixes = new Set(
+        waitingInvoices.value.filter(inv => inv?.id).map(inv => `${inv.id}_`)
+      )
+      for (const existingKey of Object.keys(map)) {
+        const matchedPrefix = Array.from(activeInvPrefixes).find(prefix => existingKey.startsWith(prefix))
+        if (matchedPrefix) {
+          delete map[existingKey]
+        } else if (activeInvPrefixes.size > 0) {
+          delete map[existingKey]
         }
+      }
+      for (const inv of waitingInvoices.value) {
+        if (!inv?.id || !Array.isArray(inv.cart)) continue
+        for (const item of inv.cart) {
+          if (item.id == null || item.price == null) continue
+          const k = `${inv.id}_${item.id}_${Number(item.price)}`
+          map[k] = {
+            variantId: Number(item.id),
+            variantCode: String(item.variantCode || ''),
+            productCode: String(item.code || ''),
+            price: Number(item.price),
+            originalPrice: Number(item.originalPrice || item.price),
+            hasDiscount: Boolean(item.hasDiscount),
+            discountText: String(item.discountText || ''),
+            discountCampaignName: String(item.discountCampaignName || ''),
+            discountCampaignId: item.discountCampaignId ?? null
+          }
+        }
+      }
+    }
+    localStorage.setItem('pos_cart_line_snapshots', JSON.stringify(map))
+  } catch (e) {}
+}
 
+const isVariantSnapshotChanged = (oldSnap, newSnap) => {
+  if (!oldSnap || !newSnap) return false
+  return (
+    Number(oldSnap.price) !== Number(newSnap.price) ||
+    Number(oldSnap.originalPrice || oldSnap.price) !== Number(newSnap.originalPrice || newSnap.price) ||
+    Boolean(oldSnap.hasDiscount) !== Boolean(newSnap.hasDiscount) ||
+    String(oldSnap.discountText || '') !== String(newSnap.discountText || '') ||
+    String(oldSnap.discountCampaignName || '') !== String(newSnap.discountCampaignName || '') ||
+    String(oldSnap.discountCampaignId ?? '') !== String(newSnap.discountCampaignId ?? '')
+  )
+}
 
+const isDiscountSnapshotChanged = (oldSnap, newSnap) => {
+  if (!oldSnap || !newSnap) return false
+  const metaChanged = (
+    Boolean(oldSnap.hasDiscount) !== Boolean(newSnap.hasDiscount) ||
+    String(oldSnap.discountText || '') !== String(newSnap.discountText || '') ||
+    String(oldSnap.discountCampaignName || '') !== String(newSnap.discountCampaignName || '') ||
+    String(oldSnap.discountCampaignId ?? '') !== String(newSnap.discountCampaignId ?? '')
+  )
+  const discountPriceChangedOnly = (
+    (Boolean(oldSnap.hasDiscount) || Boolean(newSnap.hasDiscount)) &&
+    Number(oldSnap.originalPrice || oldSnap.price) === Number(newSnap.originalPrice || newSnap.price) &&
+    Number(oldSnap.price) !== Number(newSnap.price)
+  )
+  return metaChanged || discountPriceChangedOnly
+}
 
+const formatDiscountSnapLabel = (snap) => {
+  if (!snap || !snap.hasDiscount) return 'Không có KM'
+  const camp = snap.discountCampaignName ? `${snap.discountCampaignName} ` : ''
+  const txt = snap.discountText ? `(${snap.discountText})` : '(Đang giảm giá)'
+  return `${camp}${txt}`.trim()
+}
+
+// Bổ sung đầy đủ thông tin (tên, màu, size, ảnh) cho các sản phẩm trong giỏ từ productList (KHÔNG tự động ghi đè giá hay đợt giảm giá của sản phẩm đã thêm trong giỏ)
+const enrichCartItemsWithProductList = () => {
+  if (!Array.isArray(productList.value) || productList.value.length === 0) return
+  if (!Array.isArray(waitingInvoices.value)) return
+  for (const inv of waitingInvoices.value) {
+    if (!Array.isArray(inv.cart)) continue
+    for (const item of inv.cart) {
+      const p = findProduct(item)
+      if (p) {
+        // Đồng bộ mã theo đúng biến thể tìm bằng ID, không tự sinh lại mã CTSP.
+        item.id = p.id
+        if (p.variantCode) item.variantCode = p.variantCode
+        if (p.code) item.code = p.code
+        if (!item.name || item.name === 'Áo phông' || item.name === 'Áo Phông Cao Cấp') {
+          item.name = p.name
+        }
         if (!item.color || item.color === 'Mặc định') item.color = p.color
-
-
-
         if (!item.colorHex && p.colorHex) item.colorHex = p.colorHex
-
-
-
         if (!item.size || item.size === 'Freesize') item.size = p.size
-
-
-
         if (!item.image || item.image.includes('default_tshirt')) item.image = p.image
 
+        if (item.price == null || Number(item.price) <= 0) {
+          item.price = p.price
+          item.originalPrice = p.originalPrice || p.price
+          item.hasDiscount = Boolean(p.hasDiscount)
+          item.discountText = p.discountText || ''
+          item.discountCampaignName = p.discountCampaignName || ''
+          item.discountCampaignId = p.discountCampaignId ?? null
+          item.snapshotLocked = true
+        } else if (!item.snapshotLocked) {
+          // Lần đầu đồng bộ dòng giỏ hàng từ CSDL (khi chưa có snapshot khóa):
+          if (Number(item.price) === Number(p.price)) {
+            item.originalPrice = p.originalPrice || p.price
+            item.hasDiscount = Boolean(p.hasDiscount)
+            item.discountText = p.discountText || ''
+            item.discountCampaignName = p.discountCampaignName || ''
+            item.discountCampaignId = p.discountCampaignId ?? null
+          }
+          item.snapshotLocked = true
+        }
 
-
-        item.originalPrice = p.originalPrice || p.price
-
-        item.price = p.price
-
-        item.hasDiscount = Boolean(p.hasDiscount)
-
-        item.discountText = p.discountText || ''
-
-        item.discountCampaignName = p.discountCampaignName || ''
-
-
-
+        if (isVariantSnapshotChanged(item, p)) {
+          item.priceChangedInSystem = true
+          item.latestSystemPrice = Number(p.price)
+        }
       }
-
-
-
     }
-
-
-
   }
-
-
-
+  saveCartLineSnapshots()
 }
 
+// Lưu vết giá & đợt giảm giá sản phẩm trong phiên làm việc để phát hiện sản phẩm đã sửa giá hoặc thay đổi đợt giảm giá
+const getSessionPriceMaps = () => {
+  let known = {}
+  let modified = {}
+  try {
+    const rawKnown = localStorage.getItem('pos_known_variant_snapshots') || sessionStorage.getItem('pos_known_variant_snapshots')
+    if (rawKnown) known = JSON.parse(rawKnown) || {}
+    const rawMod = localStorage.getItem('pos_modified_variant_snapshots') || sessionStorage.getItem('pos_modified_variant_snapshots')
+    if (rawMod) modified = JSON.parse(rawMod) || {}
+  } catch (e) {}
+  return { known, modified }
+}
 
-
-
-
-
+const saveSessionPriceMaps = (known, modified) => {
+  try {
+    localStorage.setItem('pos_known_variant_snapshots', JSON.stringify(known))
+    localStorage.setItem('pos_modified_variant_snapshots', JSON.stringify(modified))
+  } catch (e) {}
+}
 
 // Gọi API lấy toàn bộ biến thể sản phẩm đang bán kèm đợt giảm giá (HOÀN TOÀN TỪ CSDL)
-
-
-
-const fetchProductVariants = async () => {
-
-
-
+const fetchProductVariants = async (silent = false) => {
   try {
-
-
-
-    isLoadingProducts.value = true
-
-
-
+    if (!silent) isLoadingProducts.value = true
     const [resVariants, resActiveVariantsMap] = await Promise.allSettled([
-
-
-
       api.get('/api/chi-tiet-san-pham/filter', {
-
-
-
         params: { trangThai: 1, size: 500 }
-
-
-
       }),
-
-
-
       api.get('/api/dot-giam-gia/active-variants-map')
-
-
-
     ])
 
-
-
-
-
-
-
     const content = (resVariants.status === 'fulfilled' && (resVariants.value.data?.content || (Array.isArray(resVariants.value.data) ? resVariants.value.data : []))) || []
-
-
-
     const activeMap = (resActiveVariantsMap.status === 'fulfilled' && resActiveVariantsMap.value.data && typeof resActiveVariantsMap.value.data === 'object')
-
-
-
       ? resActiveVariantsMap.value.data
-
-
-
       : {}
 
-
-
-
-
-
-
-    productList.value = content.map((item, idx) => {
-
-
-
-      const origPrice = item.giaBan != null ? Number(item.giaBan) : 0
-
-
-
-      let salePrice = origPrice
-
-
-
-      let hasDiscount = false
-
-
-
-      let discountText = ''
-
-
-
-      let discountCampaignName = ''
-
-
-
-
-
-
-
-      // 1. Kiểm tra thông tin giảm giá từ DTO backend (ChiTietSanPhamResponse)
-
-
-
-      if (item.coGiamGia && item.giaSauGiam != null && Number(item.giaSauGiam) < origPrice) {
-
-
-
-        hasDiscount = true
-
-
-
-        salePrice = Number(item.giaSauGiam)
-
-
-
-        discountCampaignName = item.tenDotGiamGia || ''
-
-
-
-        if (item.phanTramGiam != null && Number(item.phanTramGiam) > 0) {
-
-
-
-          const pt = Number(item.phanTramGiam)
-
-
-
-          discountText = `-${pt % 1 === 0 ? pt : pt.toFixed(0)}%`
-
-
-
-        } else {
-
-
-
-          discountText = `-${formatShortMoney(origPrice - salePrice)}`
-
-
-
-        }
-
-
-
-      }
-
-
-
-
-
-
-
-      // 2. Bổ sung/đồng bộ tức thì từ activeVariantsMap (nếu có đợt giảm giá mới nhất)
-
-
-
-      const dggInfo = activeMap[item.id]
-
-
-
-      if (dggInfo) {
-
-
-
-        let computedSalePrice = origPrice
-
-
-
-        let computedText = ''
-
-
-
-        const loai = Number(dggInfo.loaiGiamGia)
-
-
-
-        if (loai === 2) {
-
-
-
-          // Giảm theo số tiền (VNĐ)
-
-
-
-          const cashVal = Number(dggInfo.giaTriGiam || 0)
-
-
-
-          computedSalePrice = Math.max(0, origPrice - cashVal)
-
-
-
-          computedText = `-${formatShortMoney(cashVal)}`
-
-
-
-        } else {
-
-
-
-          // Giảm theo %
-
-
-
-          const pt = Number(dggInfo.phanTramGiam || 0)
-
-
-
-          let discountAmt = (origPrice * pt) / 100
-
-
-
-          if (dggInfo.giamToiDa && Number(dggInfo.giamToiDa) > 0 && discountAmt > Number(dggInfo.giamToiDa)) {
-
-
-
-            discountAmt = Number(dggInfo.giamToiDa)
-
-
-
+    const { known: knownSnapshots, modified: modifiedSnapshots } = getSessionPriceMaps()
+
+    // Ghi nhận thêm các mức giá & đợt giảm giá cũ đang có sẵn trong các hóa đơn chờ
+    if (Array.isArray(waitingInvoices.value)) {
+      for (const inv of waitingInvoices.value) {
+        if (!Array.isArray(inv.cart)) continue
+        for (const cItem of inv.cart) {
+          if (cItem.id != null && cItem.price != null && Number(cItem.price) > 0 && knownSnapshots[cItem.id] == null) {
+            knownSnapshots[cItem.id] = {
+              price: Number(cItem.price),
+              originalPrice: Number(cItem.originalPrice || cItem.price),
+              hasDiscount: Boolean(cItem.hasDiscount),
+              discountText: String(cItem.discountText || ''),
+              discountCampaignName: String(cItem.discountCampaignName || ''),
+              discountCampaignId: cItem.discountCampaignId ?? null,
+              fromCart: true
+            }
           }
-
-
-
-          computedSalePrice = Math.max(0, origPrice - discountAmt)
-
-
-
-          computedText = `-${pt % 1 === 0 ? pt : pt.toFixed(0)}%`
-
-
-
         }
-
-
-
-
-
-
-
-        if (computedSalePrice < salePrice || (!hasDiscount && computedSalePrice < origPrice)) {
-
-
-
-          salePrice = computedSalePrice
-
-
-
-          hasDiscount = true
-
-
-
-          discountText = computedText
-
-
-
-          discountCampaignName = dggInfo.tenDotGiamGia || discountCampaignName
-
-
-
-        }
-
-
-
       }
-
-
-
-
-
-
-
-      return {
-
-
-
-        id: item.id,
-
-
-
-        sanPhamId: item.idSanPham?.id || item.idSanPham || item.id,
-
-
-
-        code: item.maSanPham || item.idSanPham?.maSanPham || item.code || '',
-
-
-
-        variantCode: item.maChiTietSanPham || item.code || '',
-
-
-
-        name: item.idSanPham?.tenSanPham || item.tenSanPham || 'Áo Phông Cao Cấp',
-
-
-
-        color: item.idMauSac?.tenMau || item.idMauSac?.tenMauSac || item.tenMauSac || 'Mặc định',
-
-
-
-        colorHex: item.idMauSac?.maHex || item.maHex || '',
-
-
-
-        size: item.idKichCo?.tenKichCo || item.tenKichCo || 'Freesize',
-
-
-
-        dbStock: item.soLuong != null ? Number(item.soLuong) : 0,
-
-
-
-        stock: Math.max(0, (item.soLuong != null ? Number(item.soLuong) : 0) - getUnsyncedQuantityForVariant(item.id, item.maChiTietSanPham)),
-
-
-
-        originalPrice: origPrice,
-
-
-
-        price: hasDiscount ? salePrice : origPrice,
-
-
-
-        hasDiscount: hasDiscount,
-
-
-
-        discountText: discountText,
-
-
-
-        discountCampaignName: discountCampaignName,
-
-
-
-        image: item.anhDaiDien || ''
-
-
-
-      }
-
-
-
-    })
-
-
-
-    enrichCartItemsWithProductList()
-
-
-
-  } catch (e) {
-
-
-
-    console.error('Không tải được danh sách CTSP từ CSDL:', e)
-
-
-
-    productList.value = []
-
-
-
-  } finally {
-
-
-
-    isLoadingProducts.value = false
-
-
-
-  }
-
-
-
-}
-
-
-
-
-
-
-
-// Tự động đồng bộ giỏ hàng hóa đơn chờ với CSDL (debounced)
-
-
-
-let syncCartTimer = null
-
-
-
-const syncCurrentCartToDb = () => {
-
-
-
-  clearTimeout(syncCartTimer)
-
-
-
-  if (!currentInvoice.value || !currentInvoice.value.id) return
-
-
-
-  syncCartTimer = setTimeout(async () => {
-
-
-
-    try {
-
-
-
-      const aggregatedSyncMap = new Map()
-
-      for (const item of currentInvoice.value.cart) {
-
-        const vid = Number(item.id)
-
-        if (!vid) continue
-
-        const q = Number(item.quantity || 1)
-
-        if (aggregatedSyncMap.has(vid)) {
-
-          aggregatedSyncMap.get(vid).soLuong += q
-
-        } else {
-
-          aggregatedSyncMap.set(vid, {
-
-            idChiTietSanPham: vid,
-
-            sanPhamId: vid,
-
-            soLuong: q,
-
-            donGia: item.price,
-
-            giaDuocTinh: item.price
-
-          })
-
-        }
-
-      }
-
-      const itemsPayload = Array.from(aggregatedSyncMap.values())
-
-
-
-      await api.post(`/api/hoa-don/${currentInvoice.value.id}/sync-cart`, itemsPayload)
-
-
-
-      if (currentInvoice.value && Array.isArray(currentInvoice.value.cart)) {
-
-
-
-        for (const it of currentInvoice.value.cart) {
-
-
-
-          const p = findProduct(it)
-
-
-
-          if (p) {
-
-
-
-            p.dbStock = p.stock
-
-
-
-          }
-
-
-
-          it.syncedQuantity = it.quantity
-
-
-
-        }
-
-
-
-      }
-
-
-
-    } catch (err) {
-
-
-
-      console.warn('Đồng bộ giỏ hàng với CSDL:', err)
-
-
-
     }
 
+    // Snapshot lưu theo ID biến thể. Khi reset/nhập lại CSDL, ID cũ bị dùng lại cho bản ghi mới
+    // nên phải so thêm "định danh bản ghi" (mã CTSP + ngày tạo); khác định danh => snapshot cũ là rác.
+    const isStaleSnapshot = (snap, ident) => Boolean(snap) && !snap.fromCart && snap.ident !== ident
 
+    productList.value = content.map((item, idx) => {
+      const recordIdent = `${String(item.maChiTietSanPham || '').trim()}|${item.ngayTao || ''}`
+      if (isStaleSnapshot(knownSnapshots[item.id], recordIdent)) delete knownSnapshots[item.id]
+      if (isStaleSnapshot(modifiedSnapshots[item.id], recordIdent)) delete modifiedSnapshots[item.id]
 
+      const origPrice = item.giaBan != null ? Number(item.giaBan) : 0
+      let salePrice = origPrice
+      let hasDiscount = false
+      let discountText = ''
+      let discountCampaignName = ''
+      let discountCampaignId = null
+
+      // 1. Kiểm tra thông tin giảm giá từ DTO backend (ChiTietSanPhamResponse)
+      if (item.coGiamGia && item.giaSauGiam != null && Number(item.giaSauGiam) < origPrice) {
+        hasDiscount = true
+        salePrice = Number(item.giaSauGiam)
+        discountCampaignName = item.tenDotGiamGia || ''
+        discountCampaignId = item.idDotGiamGia?.id || item.idDotGiamGia || item.dotGiamGiaId || null
+        if (item.phanTramGiam != null && Number(item.phanTramGiam) > 0) {
+          const pt = Number(item.phanTramGiam)
+          discountText = `-${pt % 1 === 0 ? pt : pt.toFixed(0)}%`
+        } else {
+          discountText = `-${formatShortMoney(origPrice - salePrice)}`
+        }
+      }
+
+      // 2. Bổ sung/đồng bộ tức thì từ activeVariantsMap (nếu có đợt giảm giá mới nhất)
+      const dggInfo = activeMap[item.id]
+      if (dggInfo) {
+        let computedSalePrice = origPrice
+        let computedText = ''
+        const loai = Number(dggInfo.loaiGiamGia)
+        if (loai === 2) {
+          // Giảm theo số tiền (VNĐ)
+          const cashVal = Number(dggInfo.giaTriGiam || 0)
+          computedSalePrice = Math.max(0, origPrice - cashVal)
+          computedText = `-${formatShortMoney(cashVal)}`
+        } else {
+          // Giảm theo %
+          const pt = Number(dggInfo.phanTramGiam || 0)
+          let discountAmt = (origPrice * pt) / 100
+          if (dggInfo.giamToiDa && Number(dggInfo.giamToiDa) > 0 && discountAmt > Number(dggInfo.giamToiDa)) {
+            discountAmt = Number(dggInfo.giamToiDa)
+          }
+          computedSalePrice = Math.max(0, origPrice - discountAmt)
+          computedText = `-${pt % 1 === 0 ? pt : pt.toFixed(0)}%`
+        }
+
+        if (computedSalePrice < salePrice || (!hasDiscount && computedSalePrice < origPrice)) {
+          salePrice = computedSalePrice
+          hasDiscount = true
+          discountText = computedText
+          discountCampaignName = dggInfo.tenDotGiamGia || discountCampaignName
+          discountCampaignId = dggInfo.idDotGiamGia?.id || dggInfo.idDotGiamGia || dggInfo.dotGiamGiaId || dggInfo.id || discountCampaignId
+        }
+      }
+
+      const finalPrice = hasDiscount ? salePrice : origPrice
+      const currentSnap = {
+        price: Number(finalPrice),
+        originalPrice: Number(origPrice),
+        hasDiscount: Boolean(hasDiscount),
+        discountText: String(discountText || ''),
+        discountCampaignName: String(discountCampaignName || ''),
+        discountCampaignId: discountCampaignId,
+        ident: recordIdent
+      }
+
+      const prevKnown = knownSnapshots[item.id]
+      if (prevKnown != null && isVariantSnapshotChanged(prevKnown, currentSnap)) {
+        modifiedSnapshots[item.id] = { ...prevKnown, ident: recordIdent, fromCart: false }
+      }
+      knownSnapshots[item.id] = currentSnap
+
+      const prevSessionSnap = modifiedSnapshots[item.id] != null && isVariantSnapshotChanged(modifiedSnapshots[item.id], currentSnap)
+        ? modifiedSnapshots[item.id]
+        : null
+
+      // Giữ nguyên mã định danh từ CSDL; không dựng mã mới từ ID.
+      const rawVCode = String(item.maChiTietSanPham || item.variantCode || '').trim()
+
+      return {
+        id: item.id,
+        sanPhamId: item.idSanPham?.id || item.idSanPham || item.id,
+        code: item.maSanPham || item.idSanPham?.maSanPham || item.code || '',
+        variantCode: rawVCode,
+        name: item.idSanPham?.tenSanPham || item.tenSanPham || 'Áo Phông Cao Cấp',
+        color: item.idMauSac?.tenMau || item.idMauSac?.tenMauSac || item.tenMauSac || 'Mặc định',
+        colorHex: item.idMauSac?.maHex || item.maHex || '',
+        size: item.idKichCo?.tenKichCo || item.tenKichCo || 'Freesize',
+        dbStock: item.soLuong != null ? Number(item.soLuong) : 0,
+        stock: Math.max(0, (item.soLuong != null ? Number(item.soLuong) : 0) - getUnsyncedQuantityForVariant(item.id, item.maChiTietSanPham)),
+        originalPrice: origPrice,
+        price: finalPrice,
+        hasDiscount: hasDiscount,
+        discountText: discountText,
+        discountCampaignName: discountCampaignName,
+        discountCampaignId: discountCampaignId,
+        priceModifiedInSession: prevSessionSnap != null,
+        discountModifiedInSession: Boolean(prevSessionSnap && isDiscountSnapshotChanged(prevSessionSnap, currentSnap)),
+        previousSessionPrice: prevSessionSnap ? Number(prevSessionSnap.price) : null,
+        previousSessionSnapshot: prevSessionSnap,
+        image: item.anhDaiDien || ''
+      }
+    })
+
+    saveSessionPriceMaps(knownSnapshots, modifiedSnapshots)
+    enrichCartItemsWithProductList()
+  } catch (e) {
+    console.error('Không tải được danh sách CTSP từ CSDL:', e)
+    if (!silent) productList.value = []
+  } finally {
+    if (!silent) isLoadingProducts.value = false
+  }
+}
+
+// Mỗi hóa đơn dùng timer riêng. Timer chung có thể ghi giỏ của tab mới vào hóa đơn cũ.
+const syncCartTimers = new Map()
+const syncCurrentCartToDb = () => {
+  const invoice = currentInvoice.value
+  const invoiceId = invoice?.id
+  if (!invoiceId || !Array.isArray(invoice.cart)) return
+
+  const oldTimer = syncCartTimers.get(invoiceId)
+  if (oldTimer) clearTimeout(oldTimer)
+
+  // Chụp payload ngay lúc thao tác, không đọc currentInvoice sau khi người dùng chuyển tab.
+  const aggregatedSyncMap = new Map()
+  for (const item of invoice.cart) {
+    const vid = Number(item.id)
+    if (!vid) continue
+    const q = Number(item.quantity || 1)
+    const uPrice = Number(item.price || 0)
+    const syncKey = `${vid}_${uPrice}`
+    if (aggregatedSyncMap.has(syncKey)) {
+      aggregatedSyncMap.get(syncKey).soLuong += q
+    } else {
+      aggregatedSyncMap.set(syncKey, {
+        idChiTietSanPham: vid,
+        soLuong: q,
+        donGia: uPrice,
+        giaDuocTinh: uPrice
+      })
+    }
+  }
+  const itemsPayload = Array.from(aggregatedSyncMap.values())
+
+  const timer = setTimeout(async () => {
+    syncCartTimers.delete(invoiceId)
+    try {
+      await api.post(`/api/hoa-don/${invoiceId}/sync-cart`, itemsPayload)
+      const syncedInvoice = waitingInvoices.value.find(inv => String(inv.id) === String(invoiceId))
+      if (syncedInvoice && Array.isArray(syncedInvoice.cart)) {
+        for (const it of syncedInvoice.cart) {
+          const p = findProduct(it)
+          if (p) {
+            p.dbStock = p.stock
+          }
+          it.syncedQuantity = it.quantity
+        }
+      }
+    } catch (err) {
+      console.warn('Đồng bộ giỏ hàng với CSDL:', err)
+    }
   }, 400)
-
-
-
+  syncCartTimers.set(invoiceId, timer)
 }
 
 
@@ -2923,163 +2738,332 @@ const findProduct = (item) => {
 
 
 const getMaxStockForItem = (item) => {
-
-
-
   const p = findProduct(item)
-
-
-
-  const currentSynced = Number(item?.syncedQuantity || 0)
-
-
-
-  const dbStock = p ? Number(p.dbStock ?? p.stock ?? 0) : 0
-
-
-
-  return Math.max(1, dbStock + currentSynced)
-
-
-
+  return Math.max(1, Number(item?.quantity || 1) + (p ? Math.max(0, Number(p.stock || 0)) : 0))
 }
-
-
-
-
-
-
 
 const getRemainingStock = (item) => {
-
-
-
   const p = findProduct(item)
-
-
-
   return p ? Math.max(0, p.stock) : 0
-
-
-
 }
 
+// Dòng đã nằm trong giỏ phải giữ nguyên đơn giá và số lượng tối đa tại thời điểm
+// giá bán thay đổi. Muốn mua thêm, nhân viên chọn/quét lại sản phẩm để tạo dòng
+// mới theo giá hiện tại; không tăng trực tiếp trên dòng giá cũ.
+const isOldPriceCartItem = (item) => {
+  const p = findProduct(item)
+  if (!p) return false
+  const cartPrice = Number(item?.price)
+  const currentPrice = Number(p.price)
+  return Number.isFinite(cartPrice) && Number.isFinite(currentPrice) && cartPrice !== currentPrice
+}
 
-
-
-
-
-
-const selectProduct = (prod) => {
-
+const selectProduct = (prod, qtyToAdd = 1, sourceCartItem = null) => {
+  if (blockViewModeSalesAction()) return
   const p = findProduct(prod) || prod
-
+  const addQty = Math.max(1, Number(qtyToAdd || 1))
   const available = Number(p.stock ?? prod.stock ?? 0)
-
   if (available <= 0) {
-
     showToast('Sản phẩm đã hết hàng trong kho!', 'warning')
-
     return
-
   }
-
-
+  if (available < addQty) {
+    showToast(`Trong kho chỉ còn thêm tối đa ${available} sản phẩm!`, 'warning')
+    return
+  }
 
   const targetId = p.id ?? prod.id
-
   const targetVCode = p.variantCode || prod.variantCode
-
   const origPrice = Number(p.originalPrice || p.giaBan || prod.originalPrice || prod.giaBan || p.price || prod.price || 0)
-
   const salePrice = Number(p.price ?? prod.price ?? origPrice)
-
   const hasDiscount = Boolean(p.hasDiscount || (origPrice > salePrice && salePrice > 0))
-
   const discountText = p.discountText || prod.discountText || (hasDiscount ? ('-' + formatShortMoney(origPrice - salePrice)) : '')
-
   const discountCampaignName = p.discountCampaignName || prod.discountCampaignName || ''
 
-
-
-  const exist = currentInvoice.value.cart.find(i => 
-
-    (targetId != null && Number(i.id) === Number(targetId)) ||
-
-    (targetVCode && i.variantCode && i.variantCode.toLowerCase() === targetVCode.toLowerCase())
-
-  )
-
-
-
-  if (exist) {
-
-    if (available < 1) {
-
-      showToast('Trong kho không còn đủ sản phẩm để thêm tiếp!', 'warning')
-
-      return
-
-    }
-
-    exist.quantity++
-
-    exist.price = salePrice
-
-    exist.originalPrice = origPrice
-
-    exist.hasDiscount = hasDiscount
-
-    exist.discountText = discountText
-
-    exist.discountCampaignName = discountCampaignName
-
-  } else {
-
-    currentInvoice.value.cart.push({
-
-      ...p,
-
-      id: targetId,
-
-      variantCode: targetVCode,
-
-      quantity: 1,
-
-      syncedQuantity: 0,
-
-      price: salePrice,
-
-      originalPrice: origPrice,
-
-      hasDiscount: hasDiscount,
-
-      discountText: discountText,
-
-      discountCampaignName: discountCampaignName
-
-    })
-
+  const newSnap = {
+    price: salePrice,
+    originalPrice: origPrice,
+    hasDiscount: hasDiscount,
+    discountText: String(discountText || ''),
+    discountCampaignName: String(discountCampaignName || '')
   }
 
+  const sameVariantItems = currentInvoice.value.cart.filter(i =>
+    (targetId != null && Number(i.id) === Number(targetId)) ||
+    (targetVCode && i.variantCode && i.variantCode.toLowerCase() === targetVCode.toLowerCase())
+  )
 
+  const exactMatchItem = sameVariantItems.find(i => !isVariantSnapshotChanged(i, newSnap))
+  const diffCartItem = (sourceCartItem && isVariantSnapshotChanged(sourceCartItem, newSnap))
+    ? sourceCartItem
+    : sameVariantItems.find(i => isVariantSnapshotChanged(i, newSnap))
 
+  const alreadyHasNewInCart = Boolean(!sourceCartItem && exactMatchItem)
+  const isModified = !alreadyHasNewInCart && Boolean(
+    diffCartItem ||
+    (p.priceModifiedInSession && p.previousSessionSnapshot && isVariantSnapshotChanged(p.previousSessionSnapshot, newSnap))
+  )
 
+  const oldSnapRef = diffCartItem
+    ? {
+        price: Number(diffCartItem.price),
+        originalPrice: Number(diffCartItem.originalPrice || diffCartItem.price),
+        hasDiscount: Boolean(diffCartItem.hasDiscount),
+        discountText: String(diffCartItem.discountText || ''),
+        discountCampaignName: String(diffCartItem.discountCampaignName || '')
+      }
+    : (p.previousSessionSnapshot || null)
 
+  const oldPriceRef = oldSnapRef ? Number(oldSnapRef.price) : null
+  const isDiscountChanged = oldSnapRef ? isDiscountSnapshotChanged(oldSnapRef, newSnap) : false
 
+  if (diffCartItem) {
+    diffCartItem.priceChangedInSystem = true
+    diffCartItem.latestSystemPrice = salePrice
+  }
 
+  const lineCartKey = `${targetId}_${salePrice}_${hasDiscount ? (discountCampaignName + '_' + discountText) : 'nodisc'}`
+
+  // Nếu thay đổi Đợt giảm giá: mở Popup để người dùng chọn "Áp dụng" hoặc "Hủy"
+  if (isModified && isDiscountChanged) {
+    pendingDiscountWarningContext.value = {
+      p,
+      prod,
+      targetId,
+      targetVCode,
+      addQty,
+      origPrice,
+      salePrice,
+      hasDiscount,
+      discountText,
+      discountCampaignName,
+      newSnap,
+      oldSnapRef,
+      oldPriceRef,
+      lineCartKey,
+      exactMatchItem,
+      diffCartItem,
+      sourceCartItem
+    }
+    activePriceWarningItems.value = [{
+      id: targetId,
+      code: targetVCode || p.code || prod.code || '',
+      name: p.name || prod.name || 'Sản phẩm',
+      color: p.color || prod.color || 'Mặc định',
+      size: p.size || prod.size || 'Freesize',
+      quantity: addQty,
+      oldPrice: Number(oldPriceRef != null ? oldPriceRef : salePrice),
+      newPrice: Number(salePrice),
+      diff: Number(salePrice) - Number(oldPriceRef != null ? oldPriceRef : salePrice),
+      isDiscountChanged: true,
+      oldDiscountLabel: formatDiscountSnapLabel(oldSnapRef),
+      newDiscountLabel: formatDiscountSnapLabel(newSnap),
+      hasOldInCart: Boolean(diffCartItem)
+    }]
+    showItemPriceWarningModal.value = true
+    return
+  }
+
+  if (exactMatchItem) {
+    exactMatchItem.quantity += addQty
+    exactMatchItem.originalPrice = origPrice
+    exactMatchItem.hasDiscount = hasDiscount
+    exactMatchItem.discountText = discountText
+    exactMatchItem.discountCampaignName = discountCampaignName
+    exactMatchItem.snapshotLocked = true
+    if (isModified) {
+      exactMatchItem.isModifiedPriceWarning = true
+      exactMatchItem.previousCartPrice = oldPriceRef
+    }
+  } else {
+    currentInvoice.value.cart.push({
+      ...p,
+      id: targetId,
+      cartKey: lineCartKey,
+      variantCode: targetVCode,
+      quantity: addQty,
+      syncedQuantity: 0,
+      price: salePrice,
+      originalPrice: origPrice,
+      hasDiscount: hasDiscount,
+      discountText: discountText,
+      discountCampaignName: discountCampaignName,
+      snapshotLocked: true,
+      priceModifiedInSession: false,
+      discountModifiedInSession: false,
+      previousSessionPrice: null,
+      previousSessionSnapshot: null,
+      isModifiedPriceWarning: isModified,
+      previousCartPrice: oldPriceRef
+    })
+  }
+
+  saveCartLineSnapshots()
   refreshAvailableStock()
-
-
-
   syncCurrentCartToDb()
 
+  if (isModified) {
+    const warningAckKey = buildPriceWarningAckKey(targetId, oldPriceRef, salePrice)
+    activePriceWarningItems.value = [{
+      id: targetId,
+      warningAckKey,
+      code: targetVCode || p.code || prod.code || '',
+      name: p.name || prod.name || 'Sản phẩm',
+      color: p.color || prod.color || 'Mặc định',
+      size: p.size || prod.size || 'Freesize',
+      quantity: exactMatchItem ? exactMatchItem.quantity : addQty,
+      oldPrice: Number(oldPriceRef != null ? oldPriceRef : salePrice),
+      newPrice: Number(salePrice),
+      diff: Number(salePrice) - Number(oldPriceRef != null ? oldPriceRef : salePrice),
+      isDiscountChanged: false,
+      oldDiscountLabel: formatDiscountSnapLabel(oldSnapRef),
+      newDiscountLabel: formatDiscountSnapLabel(newSnap),
+      hasOldInCart: Boolean(diffCartItem)
+    }]
+    if (isPriceWarningAcknowledged(warningAckKey)) {
+      showToast(`Đã thêm sản phẩm theo đơn giá mới ${formatMoney(salePrice)}!`)
+    } else {
+      showItemPriceWarningModal.value = true
+    }
+  } else {
+    showToast(`Đã thêm "${p.name || prod.name} (${p.color || prod.color} - ${p.size || prod.size})" vào giỏ hàng!`)
+  }
+}
 
+const showItemPriceWarningModal = ref(false)
+const activePriceWarningItems = ref([])
+const pendingDiscountWarningContext = ref(null)
 
-  showToast(`Đã thêm "${p.name || prod.name} (${p.color || prod.color} - ${p.size || prod.size})" vào giỏ hàng!`)
+// Ghi nhận theo đúng "lần thay đổi giá" thay vì theo hóa đơn. Nhân viên chỉ cần
+// bấm Đã hiểu một lần; nếu biến thể được sửa sang mức giá khác thì cảnh báo lại.
+const PRICE_WARNING_ACK_STORAGE_KEY = 'pos_acknowledged_price_changes'
 
+const buildPriceWarningAckKey = (variantId, oldPrice, newPrice) =>
+  `${Number(variantId) || variantId}_${Number(oldPrice)}_${Number(newPrice)}`
 
+const hasCartPriceChange = (item) => {
+  if (!item || item.previousCartPrice === null || item.previousCartPrice === undefined) return false
+  const oldPrice = Number(item.previousCartPrice)
+  const newPrice = Number(item.price)
+  return Number.isFinite(oldPrice) && Number.isFinite(newPrice) && oldPrice !== newPrice
+}
 
+const getAcknowledgedPriceWarnings = () => {
+  try {
+    const raw = localStorage.getItem(PRICE_WARNING_ACK_STORAGE_KEY)
+    return raw ? (JSON.parse(raw) || {}) : {}
+  } catch (e) {
+    return {}
+  }
+}
+
+const isPriceWarningAcknowledged = (key) => Boolean(key && getAcknowledgedPriceWarnings()[key])
+
+const acknowledgeActivePriceWarnings = () => {
+  try {
+    const acknowledged = getAcknowledgedPriceWarnings()
+    for (const item of activePriceWarningItems.value) {
+      if (item?.warningAckKey) acknowledged[item.warningAckKey] = Date.now()
+    }
+
+    // Chỉ giữ các lần xác nhận gần nhất để localStorage không tăng vô hạn.
+    const compactEntries = Object.entries(acknowledged)
+      .sort((a, b) => Number(b[1]) - Number(a[1]))
+      .slice(0, 200)
+    localStorage.setItem(PRICE_WARNING_ACK_STORAGE_KEY, JSON.stringify(Object.fromEntries(compactEntries)))
+  } catch (e) {}
+  dismissItemPriceWarningModal()
+}
+
+const dismissItemPriceWarningModal = () => {
+  pendingDiscountWarningContext.value = null
+  showItemPriceWarningModal.value = false
+  flushDeferredVoucherCheck()
+}
+
+const applyDiscountWarningModal = () => {
+  const ctx = pendingDiscountWarningContext.value
+  if (ctx && currentInvoice.value && Array.isArray(currentInvoice.value.cart)) {
+    const {
+      p, prod, targetId, targetVCode, addQty, origPrice, salePrice,
+      hasDiscount, discountText, discountCampaignName, oldPriceRef, lineCartKey, newSnap
+    } = ctx
+
+    const liveP = findProduct(p) || p
+    const avail = Number(liveP?.stock ?? 0)
+    if (avail < addQty) {
+      showToast(`Trong kho chỉ còn thêm tối đa ${avail} sản phẩm!`, 'warning')
+      pendingDiscountWarningContext.value = null
+      showItemPriceWarningModal.value = false
+      return
+    }
+
+    const sameVariantItems = currentInvoice.value.cart.filter(i =>
+      (targetId != null && Number(i.id) === Number(targetId)) ||
+      (targetVCode && i.variantCode && i.variantCode.toLowerCase() === targetVCode.toLowerCase())
+    )
+    const exactMatch = sameVariantItems.find(i => !isVariantSnapshotChanged(i, newSnap))
+
+    if (exactMatch) {
+      exactMatch.quantity += addQty
+      exactMatch.originalPrice = origPrice
+      exactMatch.hasDiscount = hasDiscount
+      exactMatch.discountText = discountText
+      exactMatch.discountCampaignName = discountCampaignName
+      exactMatch.snapshotLocked = true
+      exactMatch.isModifiedPriceWarning = true
+      exactMatch.previousCartPrice = oldPriceRef
+    } else {
+      currentInvoice.value.cart.push({
+        ...p,
+        id: targetId,
+        cartKey: lineCartKey,
+        variantCode: targetVCode,
+        quantity: addQty,
+        syncedQuantity: 0,
+        price: salePrice,
+        originalPrice: origPrice,
+        hasDiscount: hasDiscount,
+        discountText: discountText,
+        discountCampaignName: discountCampaignName,
+        snapshotLocked: true,
+        priceModifiedInSession: false,
+        discountModifiedInSession: false,
+        previousSessionPrice: null,
+        previousSessionSnapshot: null,
+        isModifiedPriceWarning: true,
+        previousCartPrice: oldPriceRef
+      })
+    }
+
+    // Cập nhật lại snapshot phiên để ghi nhận đã áp dụng đợt giảm giá mới
+    if (p && targetId != null) {
+      p.priceModifiedInSession = false
+      p.discountModifiedInSession = false
+      p.previousSessionPrice = null
+      p.previousSessionSnapshot = null
+      const { known, modified } = getSessionPriceMaps()
+      known[targetId] = newSnap
+      delete modified[targetId]
+      saveSessionPriceMaps(known, modified)
+    }
+
+    saveCartLineSnapshots()
+    refreshAvailableStock()
+    syncCurrentCartToDb()
+    showToast(`Đã áp dụng ${hasDiscount ? formatDiscountSnapLabel(newSnap) : 'giá mới'} cho "${p.name || prod?.name || 'sản phẩm'}"!`)
+  }
+  pendingDiscountWarningContext.value = null
+  showItemPriceWarningModal.value = false
+  flushDeferredVoucherCheck()
+}
+
+const cancelDiscountWarningModal = () => {
+  // Giá/đợt giảm giá đã thay đổi nên Hủy phải hủy luôn thao tác thêm đang chờ.
+  // Giỏ hàng được giữ nguyên và người dùng quay lại màn chọn sản phẩm/giỏ hàng.
+  pendingDiscountWarningContext.value = null
+  showItemPriceWarningModal.value = false
+  flushDeferredVoucherCheck()
 }
 
 
@@ -3089,16 +3073,25 @@ const selectProduct = (prod) => {
 
 
 // ==================== QUÉT CAMERA TRỰC TIẾP TRÊN THIẾT BỊ ====================
+const isViewOnlyMode = computed(() => isInViewMode())
+
+const blockViewModeSalesAction = () => {
+  if (!isInViewMode()) return false
+  window.dispatchEvent(new CustomEvent('view-mode-blocked', {
+    detail: { message: 'Chế độ xem chỉ cho phép tra cứu. Vui lòng vào ca làm việc để quét hoặc thêm sản phẩm!' }
+  }))
+  return true
+}
+
 const showDirectCameraModal = ref(false)
 let directHtml5QrCode = null
 let directCameras = []
 let directCameraIdx = 0
-const isDirectTorchOn = ref(false)
-const supportsDirectTorch = ref(false)
 let directScanCooldown = null
 let lastDirectScannedCode = ''
 
 const startDirectCameraScan = async () => {
+  if (blockViewModeSalesAction()) return
   if (!currentInvoice.value || !currentInvoice.value.id) {
     showToast('Vui lòng chọn hoặc tạo hóa đơn chờ trước khi quét!', 'warning')
     return
@@ -3125,12 +3118,6 @@ const startDirectCameraScan = async () => {
         () => {}
       )
 
-      try {
-        const track = directHtml5QrCode.getRunningTrackCameraCapabilities()
-        supportsDirectTorch.value = Boolean(track && track.torchFeature && track.torchFeature().isSupported())
-      } catch (e) {
-        supportsDirectTorch.value = false
-      }
     } catch (err) {
       console.error('Lỗi khởi động camera trực tiếp:', err)
       showToast('Không thể mở camera. Vui lòng cấp quyền máy ảnh!', 'error')
@@ -3139,6 +3126,10 @@ const startDirectCameraScan = async () => {
 }
 
 const onDirectCodeScanned = (decodedText) => {
+  if (blockViewModeSalesAction()) {
+    stopDirectCameraScan()
+    return
+  }
   const code = (decodedText || '').trim()
   if (!code) return
   if (code === lastDirectScannedCode && directScanCooldown) return
@@ -3166,36 +3157,19 @@ const stopDirectCameraScan = async () => {
   showDirectCameraModal.value = false
 }
 
-const switchDirectCamera = async () => {
-  if (directCameras.length < 2) return
-  directCameraIdx++
-  if (directHtml5QrCode) {
-    try {
-      await directHtml5QrCode.stop()
-    } catch (e) {}
-  }
-  await startDirectCameraScan()
-}
-
-const toggleDirectTorch = async () => {
-  if (!directHtml5QrCode) return
-  try {
-    isDirectTorchOn.value = !isDirectTorchOn.value
-    await directHtml5QrCode.applyVideoConstraints({
-      advanced: [{ torch: isDirectTorchOn.value }]
-    })
-  } catch (e) {
-    isDirectTorchOn.value = false
-  }
-}
-
 // Kết nối máy quét điện thoại không dây
 const handleOpenMobileScanner = () => {
+  if (blockViewModeSalesAction()) return
   if (!currentInvoice.value || !currentInvoice.value.id) {
     showToast('Vui lòng chọn hoặc tạo 1 hóa đơn chờ trước khi kết nối điện thoại!', 'warning')
     return
   }
   openMobileScannerDialog(currentInvoice.value, (scannedCode, eventData) => {
+    if (blockViewModeSalesAction()) {
+      closeMobileScannerDialog()
+      stopMobileScannerSync()
+      return
+    }
     barcodeInput.value = scannedCode
     handleBarcodeScan()
     showToast(`📱 Điện thoại vừa quét: ${eventData.product?.name || scannedCode}`, 'success')
@@ -3207,6 +3181,8 @@ const handleOpenMobileScanner = () => {
 
 
 const handleBarcodeScan = () => {
+
+  if (blockViewModeSalesAction()) return
 
 
 
@@ -3271,257 +3247,92 @@ const handleBarcodeScan = () => {
 
 
 const updateQuantity = (item, delta) => {
-
-
-
   const p = findProduct(item)
-
-
-
   if (delta > 0) {
-
-
-
+    if (isOldPriceCartItem(item)) {
+      showToast('Sản phẩm đã đổi giá. Dòng giá cũ không thể tăng thêm số lượng!', 'warning')
+      return
+    }
     if (p && p.stock < delta) {
-
-
-
       showToast(`Trong kho chỉ còn thêm tối đa ${p.stock} sản phẩm!`, 'warning')
-
-
-
       return
-
-
-
     }
-
-
-
+    if (p && isVariantSnapshotChanged(item, p)) {
+      selectProduct(p, delta, item)
+      return
+    }
     item.quantity += delta
-
-
-
     refreshAvailableStock()
-
-
-
     syncCurrentCartToDb()
-
-
-
   } else if (delta < 0) {
-
-
-
     const absDelta = Math.abs(delta)
-
-
-
     if (item.quantity <= absDelta) {
-
-
-
       removeFromCart(item)
-
-
-
       return
-
-
-
     }
-
-
-
     item.quantity -= absDelta
-
-
-
     refreshAvailableStock()
-
-
-
     syncCurrentCartToDb()
-
-
-
   }
-
-
-
 }
-
-
-
-
-
-
 
 const handleQuantityInput = (item, event) => {
-
-
-
   const p = findProduct(item)
-
-
-
-  const currentSynced = Number(item?.syncedQuantity || 0)
-
-
-
-  const dbStock = p ? Number(p.dbStock ?? p.stock ?? 0) : 0
-
-
-
-  const maxAvailable = Math.max(1, dbStock + currentSynced)
-
-
-
-
-
-
+  const oldPriceLine = isOldPriceCartItem(item)
+  const maxAvailable = oldPriceLine ? Number(item.quantity || 1) : getMaxStockForItem(item)
 
   let raw = event.target.value
-
-
-
   if (raw === '') {
-
-
-
     if (event.type === 'change' || event.type === 'blur') {
-
-
-
       event.target.value = item.quantity
-
-
-
     }
-
-
-
     return
-
-
-
   }
-
-
-
-
-
-
 
   let val = parseInt(raw, 10)
-
-
-
   if (isNaN(val) || val <= 0) {
-
-
-
     val = 1
-
-
-
     event.target.value = 1
-
-
-
   }
-
-
-
-
-
-
 
   if (val > maxAvailable) {
-
-
-
-    showToast(`Trong kho chỉ còn tối đa ${maxAvailable} sản phẩm!`, 'warning')
-
-
-
+    showToast(
+      oldPriceLine
+        ? 'Sản phẩm đã đổi giá. Dòng giá cũ không thể tăng thêm số lượng!'
+        : `Trong kho chỉ còn tối đa ${maxAvailable} sản phẩm!`,
+      'warning'
+    )
     val = maxAvailable
-
-
-
     event.target.value = maxAvailable
-
-
-
   }
 
-
-
-
-
-
+  if (val > item.quantity && p && isVariantSnapshotChanged(item, p)) {
+    const diffQty = val - item.quantity
+    event.target.value = item.quantity
+    selectProduct(p, diffQty, item)
+    return
+  }
 
   if (val !== item.quantity) {
-
-
-
     item.quantity = val
-
-
-
     refreshAvailableStock()
-
-
-
     syncCurrentCartToDb()
-
-
-
   }
-
-
-
   event.target.value = item.quantity
-
-
-
 }
 
-
-
-
-
-
-
 const removeFromCart = (item) => {
-
-
-
-  currentInvoice.value.cart = currentInvoice.value.cart.filter(i => 
-
-
-
-    !((item?.id != null && Number(i.id) === Number(item.id)) || (item?.variantCode && i.variantCode && item.variantCode === i.variantCode))
-
-
-
-  )
-
-
-
+  currentInvoice.value.cart = currentInvoice.value.cart.filter(i => {
+    if (i === item) return false
+    if (item?.cartKey && i?.cartKey) return i.cartKey !== item.cartKey
+    const sameVariant = (item?.id != null && Number(i.id) === Number(item.id)) ||
+      (item?.variantCode && i.variantCode && item.variantCode === i.variantCode)
+    return !(sameVariant && !isVariantSnapshotChanged(i, item))
+  })
+  saveCartLineSnapshots()
   refreshAvailableStock()
-
-
-
   syncCurrentCartToDb()
-
-
-
   showToast('Đã xóa sản phẩm khỏi giỏ hàng!')
-
-
-
 }
 
 
@@ -4126,16 +3937,6 @@ const autoCalculateShippingFee = async () => {
 
 
 
-  // Nếu thu ngân đã chủ động sửa phí vận chuyển, tôn trọng phí đã nhập và không tự động ghi đè
-
-  if (currentInvoice.value.isManualShippingFee) {
-
-    return
-
-  }
-
-
-
   isCalculatingShipping.value = true
 
 
@@ -4145,47 +3946,25 @@ const autoCalculateShippingFee = async () => {
 
 
     const res = await calculateGhnShippingFee({
-
-
-
       provinceName: currentInvoice.value.deliveryProvince,
-
-
-
       districtName: currentInvoice.value.deliveryDistrict,
-
-
-
       wardName: currentInvoice.value.deliveryWard,
-
-
-
       fullAddress: currentInvoice.value.deliveryAddress,
-
-
-
-      insuranceValue: totalAmount.value
-
-
-
+      insuranceValue: totalAmount.value,
+      orderSubtotal: totalAmount.value,
+      channel: 'POS'
     })
 
-
-
     if (res && res.fee != null) {
-
-
-
+      // Phí nhập tay vẫn được giữ khi đơn chưa đủ điều kiện. Khi đạt ngưỡng
+      // freeship cấu hình, chính sách chung phải ghi đè cho cả POS và Online.
+      if (currentInvoice.value.isManualShippingFee && !res.freeshipApplied) return
+      if (res.freeshipApplied) currentInvoice.value.isManualShippingFee = false
       currentInvoice.value.shippingFee = res.fee
-
-
-
       currentInvoice.value.shippingDesc = res.regionDescription || ''
-
-
-
       currentInvoice.value.shippingSource = res.source || ''
-
+      currentInvoice.value.shippingFreeshipApplied = Boolean(res.freeshipApplied)
+      currentInvoice.value.shippingOriginalFee = Number(res.originalFee ?? res.fee)
     }
 
   } catch (e) {
@@ -4200,26 +3979,21 @@ const autoCalculateShippingFee = async () => {
 
 }
 
-
-
-// Gọi API GHN tính lại cước vận chuyển và thông báo cho thu ngân
-
+// Gọi API tính lại cước vận chuyển theo cấu hình hệ thống & thông báo cho thu ngân
 const triggerRecalculateShippingFee = async () => {
-
   if (!currentInvoice.value || !currentInvoice.value.isDelivery) return
-
-  if (!currentInvoice.value.deliveryProvinceCode) {
-
-    showToast('Vui lòng chọn Tỉnh/Thành phố nhận hàng để gọi API GHN tính cước!', 'warning')
-
+  if (!currentInvoice.value.deliveryProvince && !currentInvoice.value.deliveryProvinceCode && !currentInvoice.value.deliveryAddress) {
+    showToast('Vui lòng chọn Tỉnh/Thành phố nhận hàng để tính cước!', 'warning')
     return
-
   }
-
+  currentInvoice.value.isManualShippingFee = false
+  invalidateShippingConfigCache()
   await autoCalculateShippingFee()
-
-  showToast(`Đã đồng bộ cước từ API Giao Hàng Nhanh (GHN): ${formatMoney(currentInvoice.value.shippingFee || 0)}!`, 'success')
-
+  if (currentInvoice.value.shippingFreeshipApplied) {
+    showToast('Đơn hàng đạt ngưỡng Miễn phí vận chuyển (Freeship: 0đ)!', 'success')
+  } else {
+    showToast(`Đã đồng bộ phí ship theo cấu hình: ${formatMoney(currentInvoice.value.shippingFee || 0)}!`, 'success')
+  }
 }
 
 
@@ -5747,6 +5521,389 @@ const submitQuickAddCustomer = async () => {
 
 
 const availableVouchers = ref([])
+const isSelectingBestVoucher = ref(false)
+const allSystemVouchers = ref([])
+const hasLoadedVouchersOnce = ref(false)
+const showVoucherWarningModal = ref(false)
+const voucherWarningData = ref(null)
+const pendingVoucherWarningContext = ref(null)
+let deferredVoucherCheckAfterPriceModal = false
+
+const getInvoiceVoucherSnapshots = () => {
+  try {
+    const raw = localStorage.getItem('pos_invoice_voucher_snapshots')
+    return raw ? (JSON.parse(raw) || {}) : {}
+  } catch (e) {
+    return {}
+  }
+}
+
+const cloneVoucherSnapshot = (v) => {
+  if (!v) return null
+  const copy = { ...v }
+  delete copy.voucherModifiedInSession
+  delete copy.voucherNewlyAddedInSession
+  delete copy.previousSessionVoucher
+  delete copy.voucherChangedInSystem
+  delete copy.latestSystemVoucher
+  copy.voucherSnapshotLocked = true
+  return copy
+}
+
+const saveInvoiceVoucherSnapshots = () => {
+  try {
+    const map = getInvoiceVoucherSnapshots()
+    if (Array.isArray(waitingInvoices.value)) {
+      const activeIds = new Set(waitingInvoices.value.filter(inv => inv?.id).map(inv => String(inv.id)))
+      for (const k of Object.keys(map)) {
+        if (activeIds.size > 0 && !activeIds.has(String(k))) {
+          delete map[k]
+        }
+      }
+      for (const inv of waitingInvoices.value) {
+        if (!inv?.id) continue
+        if (inv.voucher || inv.rejectedVoucherKey || inv.chapNhanVoucherMoi != null) {
+          map[inv.id] = {
+            voucher: cloneVoucherSnapshot(inv.voucher),
+            chapNhanVoucherMoi: inv.chapNhanVoucherMoi ?? null,
+            rejectedVoucherKey: inv.rejectedVoucherKey || null
+          }
+        } else {
+          delete map[inv.id]
+        }
+      }
+    }
+    localStorage.setItem('pos_invoice_voucher_snapshots', JSON.stringify(map))
+  } catch (e) {}
+}
+
+const removeInvoiceVoucherSnapshot = (invoiceId) => {
+  if (!invoiceId) return
+  try {
+    const map = getInvoiceVoucherSnapshots()
+    delete map[invoiceId]
+    localStorage.setItem('pos_invoice_voucher_snapshots', JSON.stringify(map))
+  } catch (e) {}
+}
+
+const getSessionVoucherMaps = () => {
+  let known = {}
+  let modified = {}
+  let newlyAdded = {}
+  try {
+    const rawK = localStorage.getItem('pos_known_voucher_snapshots')
+    if (rawK) known = JSON.parse(rawK) || {}
+    const rawM = localStorage.getItem('pos_modified_voucher_snapshots')
+    if (rawM) modified = JSON.parse(rawM) || {}
+    const rawN = localStorage.getItem('pos_new_voucher_ids')
+    if (rawN) newlyAdded = JSON.parse(rawN) || {}
+  } catch (e) {}
+  return { known, modified, newlyAdded }
+}
+
+const saveSessionVoucherMaps = (known, modified, newlyAdded) => {
+  try {
+    localStorage.setItem('pos_known_voucher_snapshots', JSON.stringify(known))
+    localStorage.setItem('pos_modified_voucher_snapshots', JSON.stringify(modified))
+    localStorage.setItem('pos_new_voucher_ids', JSON.stringify(newlyAdded))
+  } catch (e) {}
+}
+
+const getVoucherQtyValue = (v) => {
+  if (!v) return null
+  if (v.soLuongSuDung != null) return Number(v.soLuongSuDung)
+  if (v.soLuong != null) return Number(v.soLuong)
+  return null
+}
+
+const isVoucherCurrentlyUsable = (v) => {
+  if (!v) return false
+  if (v.trangThai != null && Number(v.trangThai) !== 1) return false
+  const qty = getVoucherQtyValue(v)
+  if (qty !== null && qty <= 0) return false
+  const now = new Date()
+  if (v.ngayBatDau && new Date(v.ngayBatDau) > now) return false
+  if (v.ngayKetThuc && new Date(v.ngayKetThuc) < now) return false
+  return true
+}
+
+const isVoucherSnapshotChanged = (oldV, newV) => {
+  if (!oldV && !newV) return false
+  if (!oldV || !newV) return true
+  const oldQty = getVoucherQtyValue(oldV)
+  const newQty = getVoucherQtyValue(newV)
+  const oldHasQty = oldQty === null || oldQty > 0
+  const newHasQty = newQty === null || newQty > 0
+  return (
+    String(oldV.id ?? '') !== String(newV.id ?? '') ||
+    String(oldV.maPhieuGiamGia || '') !== String(newV.maPhieuGiamGia || '') ||
+    String(oldV.tenPhieuGiamGia || '') !== String(newV.tenPhieuGiamGia || '') ||
+    isPercentVoucher(oldV) !== isPercentVoucher(newV) ||
+    Number(oldV.loaiPhieuGiamGia ?? 0) !== Number(newV.loaiPhieuGiamGia ?? 0) ||
+    Number(oldV.giaTriGiamGia || 0) !== Number(newV.giaTriGiamGia || 0) ||
+    Number(oldV.giamToiDa || 0) !== Number(newV.giamToiDa || 0) ||
+    Number(oldV.hoaDonToiThieu || 0) !== Number(newV.hoaDonToiThieu || 0) ||
+    isVoucherPersonal(oldV) !== isVoucherPersonal(newV) ||
+    Number(oldV.trangThai ?? 1) !== Number(newV.trangThai ?? 1) ||
+    String(oldV.ngayBatDau || '') !== String(newV.ngayBatDau || '') ||
+    String(oldV.ngayKetThuc || '') !== String(newV.ngayKetThuc || '') ||
+    oldHasQty !== newHasQty
+  )
+}
+
+const buildVoucherDecisionKey = (oldV, newV) => {
+  const part = (v) => {
+    if (!v) return 'NONE'
+    const qty = getVoucherQtyValue(v)
+    const hasQty = qty === null || qty > 0 ? 1 : 0
+    return [
+      v.id ?? '',
+      v.maPhieuGiamGia || '',
+      isPercentVoucher(v) ? 1 : 0,
+      Number(v.loaiPhieuGiamGia ?? 0),
+      Number(v.giaTriGiamGia || 0),
+      Number(v.giamToiDa || 0),
+      Number(v.hoaDonToiThieu || 0),
+      Number(v.trangThai ?? 1),
+      String(v.ngayKetThuc || ''),
+      hasQty
+    ].join('|')
+  }
+  return `${part(oldV)}=>${part(newV)}`
+}
+
+const computeInvoiceSubtotal = (inv) => {
+  if (!inv || !Array.isArray(inv.cart)) return 0
+  return inv.cart.reduce((sum, item) => sum + Number(item.price || 0) * Number(item.quantity || 1), 0)
+}
+
+const findFallbackBestVoucherFromSnapshots = (snapshotsMap, excludeId, customerId, customerName, subtotal) => {
+  if (subtotal <= 0 || !snapshotsMap) return null
+  const list = Object.values(snapshotsMap).filter(v => {
+    if (!v || v.__deleted) return false
+    if (excludeId != null && String(v.id) === String(excludeId)) return false
+    if (!isVoucherCurrentlyUsable(v)) return false
+    if (isVoucherPersonal(v) && (!customerId || !isVoucherForCustomer(v, customerId, customerName))) return false
+    if (v.hoaDonToiThieu && Number(subtotal) < Number(v.hoaDonToiThieu)) return false
+    return calculateDiscountAmount(v, subtotal) > 0
+  })
+  if (list.length === 0) return null
+  list.sort((a, b) => calculateDiscountAmount(b, subtotal) - calculateDiscountAmount(a, subtotal))
+  return list[0]
+}
+
+const detectPendingVoucherChange = (inv) => {
+  if (!inv) return null
+  const subtotal = computeInvoiceSubtotal(inv)
+  if (subtotal <= 0) return null
+  if (!hasLoadedVouchersOnce.value) return null
+
+  const custId = inv.customerId
+  const custName = inv.customerName
+  const bestNow = findBestVoucher(custId, custName, subtotal)
+  const curV = inv.voucher
+  const { known, modified, newlyAdded } = getSessionVoucherMaps()
+
+  if (curV) {
+    const liveV = allSystemVouchers.value.find(v => String(v.id) === String(curV.id)) || null
+    const personalInvalid = Boolean(liveV && isVoucherPersonal(liveV) && !isVoucherForCustomer(liveV, custId, custName))
+    const curChangedOnSystem = Boolean(
+      !liveV ||
+      !isVoucherCurrentlyUsable(liveV) ||
+      isVoucherSnapshotChanged(curV, liveV) ||
+      personalInvalid
+    )
+
+    if (curChangedOnSystem) {
+      const targetNewVoucher = bestNow || null
+      const decisionKey = buildVoucherDecisionKey(curV, targetNewVoucher)
+      if (inv.rejectedVoucherKey === decisionKey) {
+        return null
+      }
+      let reason = `Mã "${curV.maPhieuGiamGia}" đã thay đổi thông tin hoặc điều kiện áp dụng`
+      if (!liveV) {
+        reason = `Mã "${curV.maPhieuGiamGia}" đã bị xóa khỏi hệ thống`
+      } else if (!isVoucherCurrentlyUsable(liveV)) {
+        reason = `Mã "${curV.maPhieuGiamGia}" đã ngưng hoạt động, hết hạn hoặc hết lượt sử dụng`
+      }
+      return {
+        needsPrompt: true,
+        reason,
+        oldVoucher: curV,
+        newVoucher: targetNewVoucher,
+        oldDiscount: calculateDiscountAmount(curV, subtotal),
+        newDiscount: targetNewVoucher ? calculateDiscountAmount(targetNewVoucher, subtotal) : 0,
+        decisionKey
+      }
+    }
+
+    // Mã cũ không đổi trên hệ thống, kiểm tra xem có mã mới/vừa sửa tốt hơn không
+    if (bestNow && String(bestNow.id) !== String(curV.id)) {
+      const decisionKey = buildVoucherDecisionKey(curV, bestNow)
+      if (inv.rejectedVoucherKey === decisionKey) {
+        return null
+      }
+      const isSystemVoucherChange = Boolean(
+        modified[bestNow.id] ||
+        newlyAdded[bestNow.id] ||
+        bestNow.voucherModifiedInSession ||
+        bestNow.voucherNewlyAddedInSession
+      )
+      if (isSystemVoucherChange) {
+        return {
+          needsPrompt: true,
+          reason: newlyAdded[bestNow.id]
+            ? `Có mã giảm giá mới "${bestNow.maPhieuGiamGia}" ưu đãi hơn cho đơn hàng`
+            : `Mã giảm giá "${bestNow.maPhieuGiamGia}" vừa được cập nhật và ưu đãi hơn mã đang áp dụng`,
+          oldVoucher: curV,
+          newVoucher: bestNow,
+          oldDiscount: calculateDiscountAmount(curV, subtotal),
+          newDiscount: calculateDiscountAmount(bestNow, subtotal),
+          decisionKey
+        }
+      }
+      return { autoUpgrade: true, newVoucher: bestNow }
+    }
+
+    // Nếu người dùng tự giảm giỏ hàng xuống dưới điều kiện tối thiểu của mã chưa đổi
+    if (curV.hoaDonToiThieu && subtotal < Number(curV.hoaDonToiThieu)) {
+      return { autoUpgrade: true, newVoucher: bestNow || null }
+    }
+
+    return null
+  }
+
+  // Trường hợp đơn hàng chưa áp dụng mã (curV == null) nhưng hệ thống có bestNow
+  if (bestNow) {
+    const prevSessionV = bestNow.previousSessionVoucher || modified[bestNow.id] || null
+    const wasModified = Boolean(prevSessionV && isVoucherSnapshotChanged(prevSessionV, bestNow))
+    const wasNewlyAdded = Boolean(newlyAdded[bestNow.id] || bestNow.voucherNewlyAddedInSession)
+
+    if (wasModified || wasNewlyAdded) {
+      let oldVoucherForCancel = null
+      if (wasModified && prevSessionV && !prevSessionV.__deleted && isVoucherCurrentlyUsable(prevSessionV)) {
+        const eligibleForCust = !isVoucherPersonal(prevSessionV) || (custId && isVoucherForCustomer(prevSessionV, custId, custName))
+        if (eligibleForCust && calculateDiscountAmount(prevSessionV, subtotal) > 0) {
+          oldVoucherForCancel = prevSessionV
+        }
+      }
+      if (!oldVoucherForCancel) {
+        oldVoucherForCancel = findFallbackBestVoucherFromSnapshots(known, bestNow.id, custId, custName, subtotal)
+      }
+      const decisionKey = buildVoucherDecisionKey(oldVoucherForCancel, bestNow)
+      if (inv.rejectedVoucherKey === decisionKey) {
+        if (oldVoucherForCancel) {
+          return { autoUpgrade: true, newVoucher: oldVoucherForCancel }
+        }
+        return null
+      }
+      return {
+        needsPrompt: true,
+        reason: wasModified
+          ? `Mã giảm giá "${bestNow.maPhieuGiamGia}" vừa được điều chỉnh trên hệ thống`
+          : `Có mã giảm giá mới "${bestNow.maPhieuGiamGia}" vừa được thêm/kích hoạt`,
+        oldVoucher: oldVoucherForCancel,
+        newVoucher: bestNow,
+        oldDiscount: oldVoucherForCancel ? calculateDiscountAmount(oldVoucherForCancel, subtotal) : 0,
+        newDiscount: calculateDiscountAmount(bestNow, subtotal),
+        decisionKey
+      }
+    }
+
+    return { autoUpgrade: true, newVoucher: bestNow }
+  }
+
+  return null
+}
+
+const openVoucherWarningModal = (checkResult, resumeCheckout = false) => {
+  if (!checkResult || !currentInvoice.value) return
+  pendingVoucherWarningContext.value = {
+    invoiceId: currentInvoice.value.id,
+    oldVoucher: checkResult.oldVoucher ? cloneVoucherSnapshot(checkResult.oldVoucher) : null,
+    newVoucher: checkResult.newVoucher ? cloneVoucherSnapshot(checkResult.newVoucher) : null,
+    oldDiscount: Number(checkResult.oldDiscount || 0),
+    newDiscount: Number(checkResult.newDiscount || 0),
+    decisionKey: checkResult.decisionKey,
+    resumeCheckout
+  }
+  voucherWarningData.value = {
+    reason: checkResult.reason,
+    oldVoucher: checkResult.oldVoucher,
+    newVoucher: checkResult.newVoucher,
+    oldDiscount: Number(checkResult.oldDiscount || 0),
+    newDiscount: Number(checkResult.newDiscount || 0),
+    diffDiscount: Number(checkResult.newDiscount || 0) - Number(checkResult.oldDiscount || 0)
+  }
+  showVoucherWarningModal.value = true
+}
+
+const dismissVoucherWarningModal = () => {
+  pendingVoucherWarningContext.value = null
+  voucherWarningData.value = null
+  showVoucherWarningModal.value = false
+}
+
+const applyVoucherWarningModal = async () => {
+  const ctx = pendingVoucherWarningContext.value
+  const shouldResume = Boolean(ctx?.resumeCheckout)
+  if (ctx && currentInvoice.value && currentInvoice.value.id === ctx.invoiceId) {
+    currentInvoice.value.voucher = ctx.newVoucher ? cloneVoucherSnapshot(ctx.newVoucher) : null
+    currentInvoice.value.chapNhanVoucherMoi = true
+    currentInvoice.value.rejectedVoucherKey = null
+
+    const { known, modified, newlyAdded } = getSessionVoucherMaps()
+    if (ctx.newVoucher?.id != null) {
+      known[ctx.newVoucher.id] = cloneVoucherSnapshot(ctx.newVoucher)
+      delete modified[ctx.newVoucher.id]
+      delete newlyAdded[ctx.newVoucher.id]
+    }
+    if (ctx.oldVoucher?.id != null && (!ctx.newVoucher || String(ctx.oldVoucher.id) !== String(ctx.newVoucher.id))) {
+      delete modified[ctx.oldVoucher.id]
+    }
+    saveSessionVoucherMaps(known, modified, newlyAdded)
+    saveInvoiceVoucherSnapshots()
+
+    showToast(
+      ctx.newVoucher
+        ? `Đã áp dụng mã "${ctx.newVoucher.maPhieuGiamGia}" (-${formatMoney(ctx.newDiscount)})!`
+        : 'Đã cập nhật lại phiếu giảm giá theo hệ thống!'
+    )
+  }
+  pendingVoucherWarningContext.value = null
+  voucherWarningData.value = null
+  showVoucherWarningModal.value = false
+
+  if (shouldResume) {
+    await proceedToOrderConfirmModal()
+  }
+}
+
+const cancelVoucherWarningModal = async () => {
+  const ctx = pendingVoucherWarningContext.value
+  if (ctx && currentInvoice.value && currentInvoice.value.id === ctx.invoiceId) {
+    // Hủy là dừng thao tác thanh toán và gỡ phiếu cũ khỏi hóa đơn chờ.
+    // Phiếu đã thay đổi/hết hiệu lực không được tiếp tục tham gia tính tiền.
+    currentInvoice.value.voucher = null
+    currentInvoice.value.chapNhanVoucherMoi = false
+    currentInvoice.value.rejectedVoucherKey = null
+    saveInvoiceVoucherSnapshots()
+    showToast('Đã gỡ phiếu giảm giá và quay lại hóa đơn chờ.')
+  }
+  pendingVoucherWarningContext.value = null
+  voucherWarningData.value = null
+  showVoucherWarningModal.value = false
+
+}
+
+const flushDeferredVoucherCheck = () => {
+  if (deferredVoucherCheckAfterPriceModal) {
+    deferredVoucherCheckAfterPriceModal = false
+    nextTick(() => {
+      autoApplyBestVoucher(true)
+    })
+  }
+}
 
 
 
@@ -5898,7 +6055,9 @@ function calculateDiscountAmount(v, subtotal) {
 
 
 
-    let amount = (subtotal * percent) / 100
+    // `giamToiDa` chỉ giới hạn mức giảm; số tiền thực tế luôn bắt đầu từ
+    // subtotal × phần trăm và làm tròn theo đơn vị đồng.
+    let amount = Math.round((subtotal * percent) / 100)
 
 
 
@@ -6123,91 +6282,75 @@ function findBestVoucher(customerId, customerName, subtotal) {
 
 
 
-function autoApplyBestVoucher() {
+const selectBestVoucherForCurrentInvoice = async () => {
+  if (!currentInvoice.value || totalAmount.value <= 0 || isSelectingBestVoucher.value) return
+  isSelectingBestVoucher.value = true
+  try {
+    // Luôn lấy dữ liệu mới nhất để không chọn nhầm phiếu đã hết hạn/hết lượt.
+    await fetchVouchers(true)
+    const invoice = currentInvoice.value
+    const best = findBestVoucher(invoice.customerId, invoice.customerName, totalAmount.value)
 
-
-
-  if (!currentInvoice.value) return
-
-
-
-  // Nếu hóa đơn hiện tại đang giữ phiếu đã hết số lượng -> tự động gỡ bỏ
-  if (currentInvoice.value?.voucher) {
-    const curV = currentInvoice.value.voucher
-    const curQty = curV.soLuongSuDung != null ? Number(curV.soLuongSuDung) : (curV.soLuong != null ? Number(curV.soLuong) : null)
-    if (curQty !== null && curQty <= 0) {
-      currentInvoice.value.voucher = null
+    if (!best) {
+      showToast(
+        invoice.customerId
+          ? 'Khách hàng chưa có phiếu giảm giá nào đủ điều kiện cho hóa đơn này.'
+          : 'Không có phiếu công khai nào đủ điều kiện cho hóa đơn này.',
+        'warning'
+      )
+      return
     }
+
+    invoice.voucher = cloneVoucherSnapshot(best)
+    invoice.chapNhanVoucherMoi = true
+    invoice.rejectedVoucherKey = null
+    saveInvoiceVoucherSnapshots()
+    const discount = calculateDiscountAmount(best, totalAmount.value)
+    showToast(`Đã chọn phiếu tốt nhất "${best.maPhieuGiamGia}" (-${formatMoney(discount)}).`)
+  } catch (error) {
+    console.warn('Không thể chọn phiếu tốt nhất:', error)
+    showToast('Không thể tải phiếu giảm giá. Vui lòng thử lại.', 'warning')
+  } finally {
+    isSelectingBestVoucher.value = false
   }
+}
+
+function autoApplyBestVoucher(fromUserAction = false) {
+  if (!currentInvoice.value) return
+  if (showVoucherWarningModal.value) return
 
   const subtotal = totalAmount.value
-
-
-
-  const custId = currentInvoice.value.customerId
-
-
-
-  const custName = currentInvoice.value.customerName
-
-
-
-
-
-
-
   if (subtotal <= 0) {
-
-
-
     currentInvoice.value.voucher = null
-
-
-
+    currentInvoice.value.chapNhanVoucherMoi = null
+    currentInvoice.value.rejectedVoucherKey = null
+    saveInvoiceVoucherSnapshots()
     return
-
-
-
   }
 
+  // Nếu hóa đơn chưa khóa snapshot mã và mã cũ bị mất hiệu lực khách hàng -> đã có watcher customer xử lý riêng
+  const change = detectPendingVoucherChange(currentInvoice.value)
+  if (!change) {
+    saveInvoiceVoucherSnapshots()
+    return
+  }
 
+  if (change.autoUpgrade) {
+    currentInvoice.value.voucher = change.newVoucher ? cloneVoucherSnapshot(change.newVoucher) : null
+    currentInvoice.value.chapNhanVoucherMoi = null
+    saveInvoiceVoucherSnapshots()
+    return
+  }
 
-
-
-
-
-  const best = findBestVoucher(custId, custName, subtotal)
-
-
-
-  if (best) {
-
-
-
-    if (!currentInvoice.value.voucher || currentInvoice.value.voucher.id !== best.id) {
-
-
-
-      currentInvoice.value.voucher = best
-
-
-
+  if (change.needsPrompt) {
+    // Đơn hàng hiện tại giữ nguyên mã/mức giảm cũ; chỉ hiện popup hỏi Áp dụng / Hủy khi người dùng thao tác
+    if (!fromUserAction) return
+    if (showItemPriceWarningModal.value) {
+      deferredVoucherCheckAfterPriceModal = true
+      return
     }
-
-
-
-  } else {
-
-
-
-    currentInvoice.value.voucher = null
-
-
-
+    openVoucherWarningModal(change, false)
   }
-
-
-
 }
 
 
@@ -6366,168 +6509,96 @@ function findBestPersonalVoucherForCustomer(customerId, customerName, subtotal) 
 
 
 function autoApplyBestPersonalVoucher(silent = false) {
-
-
-
   if (!currentInvoice.value) return
-
-
-
   const custId = currentInvoice.value.customerId
-
-
-
   if (!custId) return
 
-
-
-
-
-
-
   const subtotal = totalAmount.value
-
-
-
   const bestVoucher = findBestPersonalVoucherForCustomer(custId, currentInvoice.value.customerName, subtotal)
 
-
-
-
-
-
-
   if (bestVoucher) {
-
-
-
-    if (!currentInvoice.value.voucher || currentInvoice.value.voucher.id !== bestVoucher.id) {
-
-
-
-      currentInvoice.value.voucher = bestVoucher
-
-
-
-      const discount = calculateDiscountAmount(bestVoucher, subtotal)
-
-
-
-      if (!silent) {
-
-
-
-        showToast(`Tự động áp dụng phiếu cá nhân "${bestVoucher.maPhieuGiamGia}" (-${formatMoney(discount)})!`)
-
-
-
-      }
-
-
-
+    const check = detectPendingVoucherChange(currentInvoice.value)
+    if (check && check.needsPrompt) {
+      openVoucherWarningModal(check, false)
+      return
     }
-
-
-
+    if (!currentInvoice.value.voucher || currentInvoice.value.voucher.id !== bestVoucher.id) {
+      currentInvoice.value.voucher = cloneVoucherSnapshot(bestVoucher)
+      saveInvoiceVoucherSnapshots()
+      const discount = calculateDiscountAmount(bestVoucher, subtotal)
+      if (!silent) {
+        showToast(`Tự động áp dụng phiếu cá nhân "${bestVoucher.maPhieuGiamGia}" (-${formatMoney(discount)})!`)
+      }
+    }
   }
-
-
-
 }
 
-
-
-
-
-
-
-const fetchVouchers = async () => {
-
-
-
+const fetchVouchers = async (silent = false) => {
   try {
-
-
-
     const res = await api.get('/api/phieu-giam-gia')
-
-
-
     const list = Array.isArray(res.data) ? res.data : (res.data?.content || [])
+    allSystemVouchers.value = list
 
+    const { known, modified, newlyAdded } = getSessionVoucherMaps()
+    const hadBaseline = Object.keys(known).length > 0
+    const seenIds = new Set()
 
-
-    availableVouchers.value = list.filter(v => {
-      const isActive = Number(v.trangThai) === 1 || v.trangThai == null
-      const qty = v.soLuongSuDung != null ? Number(v.soLuongSuDung) : (v.soLuong != null ? Number(v.soLuong) : null)
-      const hasQty = qty == null || qty > 0
-      return isActive && hasQty
-    })
-
-
-
-
-
-
-
-    // Đồng bộ lại object voucher đầy đủ cho các tab hóa đơn nếu đã có voucher
-
-
-
-    waitingInvoices.value.forEach(inv => {
-
-
-
-      if (inv.voucher && inv.voucher.id) {
-
-
-
-        const fullV = availableVouchers.value.find(v => v.id === inv.voucher.id)
-
-
-
-        if (fullV) {
-          const qty = fullV.soLuongSuDung != null ? Number(fullV.soLuongSuDung) : (fullV.soLuong != null ? Number(fullV.soLuong) : null)
-          if (qty !== null && qty <= 0) {
-            inv.voucher = null
-          } else if (isVoucherPersonal(fullV) && !isVoucherForCustomer(fullV, inv.customerId, inv.customerName)) {
-            inv.voucher = null
-          } else {
-            inv.voucher = fullV
-          }
-        } else {
-          inv.voucher = null
-        }
-
-
-
-
-
-
+    for (const v of list) {
+      if (v?.id == null) continue
+      seenIds.add(String(v.id))
+      const curSnap = cloneVoucherSnapshot(v)
+      const prevKnown = known[v.id]
+      if (prevKnown && isVoucherSnapshotChanged(prevKnown, curSnap)) {
+        modified[v.id] = prevKnown
+        delete newlyAdded[v.id]
+      } else if (!prevKnown && hadBaseline) {
+        newlyAdded[v.id] = true
       }
+      known[v.id] = curSnap
+    }
 
+    if (hadBaseline) {
+      for (const kId of Object.keys(known)) {
+        if (!seenIds.has(String(kId))) {
+          modified[kId] = { ...known[kId], __deleted: true }
+          delete known[kId]
+        }
+      }
+    }
 
+    saveSessionVoucherMaps(known, modified, newlyAdded)
+    hasLoadedVouchersOnce.value = true
 
+    availableVouchers.value = list
+      .filter(v => {
+        const isActive = Number(v.trangThai) === 1 || v.trangThai == null
+        const qty = v.soLuongSuDung != null ? Number(v.soLuongSuDung) : (v.soLuong != null ? Number(v.soLuong) : null)
+        const hasQty = qty == null || qty > 0
+        return isActive && hasQty
+      })
+      .map(v => ({
+        ...v,
+        voucherModifiedInSession: Boolean(modified[v.id] && isVoucherSnapshotChanged(modified[v.id], v)),
+        voucherNewlyAddedInSession: Boolean(newlyAdded[v.id]),
+        previousSessionVoucher: (modified[v.id] && isVoucherSnapshotChanged(modified[v.id], v)) ? modified[v.id] : null
+      }))
+
+    // Giữ nguyên snapshot mã giảm giá đang gắn trên các hóa đơn chờ (KHÔNG tự động ghi đè hoặc gỡ bỏ)
+    waitingInvoices.value.forEach(inv => {
+      if (inv.voucher && inv.voucher.id) {
+        if (!inv.voucher.voucherSnapshotLocked) {
+          const fullV = list.find(v => String(v.id) === String(inv.voucher.id))
+          inv.voucher = fullV ? cloneVoucherSnapshot(fullV) : cloneVoucherSnapshot(inv.voucher)
+        }
+      }
     })
-
-
-
+    saveInvoiceVoucherSnapshots()
   } catch (e) {
-
-
-
     console.warn('Không tải được phiếu giảm giá từ API:', e)
-
-
-
-    availableVouchers.value = []
-
-
-
+    if (!silent && !hasLoadedVouchersOnce.value) {
+      availableVouchers.value = []
+    }
   }
-
-
-
 }
 
 
@@ -7742,6 +7813,18 @@ const openOrderConfirmModal = async () => {
 
 
 
+  // Bổ sung kiểm tra thay đổi Mã giảm giá (Voucher) trước khi mở modal xác nhận đơn hàng
+  await fetchVouchers(true)
+  const pendingVoucherCheck = detectPendingVoucherChange(currentInvoice.value)
+  if (pendingVoucherCheck && pendingVoucherCheck.needsPrompt) {
+    openVoucherWarningModal(pendingVoucherCheck, true)
+    return
+  }
+
+  await proceedToOrderConfirmModal()
+}
+
+const proceedToOrderConfirmModal = async () => {
   // Gọi API backend kiểm tra toàn diện 4 case khó: đổi giá, sửa voucher, chuyển quyền NV, đợt giảm giá thay đổi
 
 
@@ -7890,38 +7973,15 @@ const openOrderConfirmModal = async () => {
 
 
 
-    // Case 2: Sửa voucher / Hết hạn / Đổi điều kiện
-
-
-
-    if (currentInvoice.value.voucher) {
-
-
-
+    // Case 2: Không tự động ghi đè hoặc gỡ mã giảm giá đã chốt trên đơn POS nếu thu ngân giữ mã trước đó
+    if (currentInvoice.value.voucher && currentInvoice.value.chapNhanVoucherMoi === true) {
       if (checkData.voucherHopLe === false) {
-
         showToast(checkData.voucherLyDo || checkData.lyDoVoucher || 'Voucher không còn hợp lệ và đã bị gỡ khỏi đơn hàng!', 'warning')
-
         currentInvoice.value.voucher = null
-
         currentInvoice.value.voucherDiscount = 0
-
-      } else if (checkData.thayDoiVoucher === true) {
-
-
-
-        showToast(`Mức giảm voucher đã được cập nhật lại thành: ${formatMoney(checkData.soTienGiamMoi)}đ!`, 'info')
-
-
-
+      } else if (checkData.thayDoiVoucher === true && checkData.thayDoiGia !== true) {
         currentInvoice.value.voucherDiscount = checkData.soTienGiamMoi
-
-
-
       }
-
-
-
     }
 
 
@@ -7930,42 +7990,13 @@ const openOrderConfirmModal = async () => {
 
 
 
-    // Case 1 & 4: Đổi giá sản phẩm hoặc Đợt giảm giá thay đổi
-
-
-
+    // Case 1 & 4: Giữ nguyên giá sản phẩm đã thêm trong giỏ hàng, không tự động cập nhật sang giá mới khi thanh toán
     if (checkData.thayDoiGia === true) {
-
-
-
       priceChangeData.value = {
-
-
-
         tongTienCu: checkData.tongTienCu,
-
-
-
         tongTienMoi: checkData.tongTienMoi,
-
-
-
         items: checkData.danhSachThayDoiGia || []
-
-
-
       }
-
-
-
-      showPriceChangeModal.value = true
-
-
-
-      return
-
-
-
     }
 
 
@@ -8130,17 +8161,25 @@ const promotionDiscount = computed(() => {
 
 const totalAmount = computed(() => {
 
-
-
   if (!currentInvoice.value) return 0
-
-
 
   return currentInvoice.value.cart.reduce((sum, item) => sum + item.price * item.quantity, 0)
 
-
-
 })
+
+let posShippingRecalcTimer = null
+watch(totalAmount, () => {
+  if (!currentInvoice.value?.isDelivery) return
+  if (!currentInvoice.value?.deliveryProvince && !currentInvoice.value?.deliveryAddress && !currentInvoice.value?.deliveryProvinceCode) return
+  if (posShippingRecalcTimer) clearTimeout(posShippingRecalcTimer)
+  posShippingRecalcTimer = setTimeout(() => {
+    autoCalculateShippingFee()
+  }, 150)
+})
+
+const goToShippingSettings = () => {
+  router.push('/cai-dat/phi-ship')
+}
 
 
 
@@ -8170,6 +8209,14 @@ const shippingFee = computed(() => {
 
 })
 
+const isShippingFree = computed(() => {
+  return Boolean(
+    currentInvoice.value?.isDelivery &&
+    currentInvoice.value?.shippingFreeshipApplied &&
+    shippingFee.value === 0
+  )
+})
+
 
 
 
@@ -8185,6 +8232,215 @@ const finalTotal = computed(() => {
 
 
 })
+
+// Đồng bộ một chiều sang màn hình dành cho khách hàng trên màn hình thứ hai.
+const CUSTOMER_DISPLAY_CHANNEL = 'fft-pos-customer-display'
+const CUSTOMER_DISPLAY_STORAGE = 'fft-pos-customer-display-v1'
+const demoPaymentQrUrl = ref('')
+let customerDisplayChannel = null
+
+if (typeof window !== 'undefined' && 'BroadcastChannel' in window) {
+  customerDisplayChannel = new BroadcastChannel(CUSTOMER_DISPLAY_CHANNEL)
+  customerDisplayChannel.onmessage = (event) => {
+    if (event.data?.type === 'REQUEST_SNAPSHOT') publishCustomerDisplaySnapshot()
+  }
+}
+
+const customerDisplayPaymentLabel = (method) => {
+  if (method === 'CHUYEN_KHOAN') return 'Chuyển khoản'
+  if (method === 'KET_HOP') return 'Tiền mặt + Chuyển khoản'
+  return 'Tiền mặt'
+}
+
+const buildCustomerVietQrUrl = (invoiceCode, amount) => {
+  const cleanCode = String(invoiceCode || 'POS').replace(/[^a-zA-Z0-9_-]/g, '')
+  const roundedAmount = Math.max(0, Math.round(Number(amount) || 0))
+  const content = `FFTSHIRT ${cleanCode}`
+  return generateQrDataUrl(`VIETQR|970422|0988888888|FF T-SHIRT STORE|${roundedAmount}|${content}`, {
+    margin: 6, errorLevel: 'M'
+  })
+}
+
+const buildCustomerDisplaySnapshot = () => {
+  const invoice = currentInvoice.value || {}
+  const paymentMethod = invoice.paymentMethod || 'TIEN_MAT'
+  const cashAmount = paymentMethod === 'KET_HOP' ? Math.max(0, Number(invoice.cashAmount || 0)) : 0
+  const transferAmount = paymentMethod === 'CHUYEN_KHOAN'
+      ? Number(finalTotal.value || 0)
+      : (paymentMethod === 'KET_HOP' ? Math.max(0, Number(invoice.transferAmount || 0)) : 0)
+  const transferContentValue = `FFTSHIRT ${String(invoice.code || 'POS').replace(/[^a-zA-Z0-9_-]/g, '')}`
+  const items = Array.isArray(invoice.cart) ? invoice.cart.map((item, index) => ({
+    key: item.cartKey || `${item.id || item.variantCode || index}-${index}`,
+    code: item.variantCode || item.code || '',
+    name: item.name || getCartItemName(item),
+    color: item.color || '',
+    size: item.size || '',
+    quantity: Number(item.quantity || 0),
+    price: Number(item.price || 0),
+    originalPrice: Number(item.originalPrice || item.giaBan || item.price || 0),
+    lineTotal: Number(item.price || 0) * Number(item.quantity || 0),
+    hasDiscount: Boolean(item.hasDiscount),
+    discountText: item.discountText || '',
+    discountCampaignName: item.discountCampaignName || '',
+    image: formatProductImage(item.image, item)
+  })) : []
+
+  const voucher = invoice.voucher ? {
+    code: invoice.voucher.maPhieuGiamGia || invoice.voucher.code || invoice.voucher.tenPhieuGiamGia || 'Phiếu giảm giá',
+    name: formatVoucherDisplayName(invoice.voucher) || invoice.voucher.tenPhieuGiamGia || '',
+    description: invoice.voucher.moTa || invoice.voucher.tenPhieuGiamGia || `Giảm ${formatMoney(voucherDiscount.value)}`,
+    discountLabel: formatVoucherDiscountLabel(invoice.voucher),
+    condition: formatVoucherCondition(invoice.voucher),
+    discountAmount: Number(voucherDiscount.value || 0),
+    personal: isVoucherPersonal(invoice.voucher)
+  } : null
+
+  const voucherSuggestion = betterVoucherSuggestion.value ? {
+    code: betterVoucherSuggestion.value.code,
+    neededAmount: Number(betterVoucherSuggestion.value.neededAmount || 0),
+    potentialDiscount: Number(betterVoucherSuggestion.value.potentialDiscount || 0),
+    discountLabel: betterVoucherSuggestion.value.discountLabel || ''
+  } : null
+
+  let changeWarning = null
+  if (showVoucherWarningModal.value && voucherWarningData.value) {
+    const warning = voucherWarningData.value
+    changeWarning = {
+      type: 'VOUCHER',
+      title: 'Phiếu giảm giá đã thay đổi',
+      reason: warning.reason || 'Phiếu giảm giá áp dụng cho hóa đơn đã thay đổi trên hệ thống.',
+      oldLabel: warning.oldVoucher?.maPhieuGiamGia || 'Chưa áp dụng mã',
+      newLabel: warning.newVoucher?.maPhieuGiamGia || 'Không còn hiệu lực / Gỡ mã',
+      oldDetail: warning.oldVoucher ? `${formatVoucherDiscountLabel(warning.oldVoucher)} · ${formatVoucherCondition(warning.oldVoucher)}` : '',
+      newDetail: warning.newVoucher ? `${formatVoucherDiscountLabel(warning.newVoucher)} · ${formatVoucherCondition(warning.newVoucher)}` : '',
+      oldAmount: Number(warning.oldDiscount || 0),
+      newAmount: Number(warning.newDiscount || 0)
+    }
+  } else if (showItemPriceWarningModal.value && activePriceWarningItems.value.length > 0) {
+    const warningItems = activePriceWarningItems.value
+    changeWarning = {
+      type: warningItems[0]?.isDiscountChanged ? 'PROMOTION' : 'PRICE',
+      title: warningItems[0]?.isDiscountChanged ? 'Đợt giảm giá đã thay đổi' : 'Giá sản phẩm đã thay đổi',
+      reason: warningItems[0]?.isDiscountChanged
+          ? 'Khuyến mãi của sản phẩm vừa chọn đã thay đổi trên hệ thống.'
+          : 'Đơn giá của sản phẩm vừa chọn đã thay đổi trên hệ thống.',
+      items: warningItems.map(item => ({
+        name: item.name || 'Sản phẩm',
+        variant: `${item.color || 'Mặc định'} / ${item.size || 'Freesize'}`,
+        oldPrice: Number(item.oldPrice || 0),
+        newPrice: Number(item.newPrice || 0),
+        oldPromotion: item.oldDiscountLabel || '',
+        newPromotion: item.newDiscountLabel || ''
+      }))
+    }
+  } else if (showPriceChangeModal.value && priceChangeData.value?.items?.length) {
+    changeWarning = {
+      type: 'PRICE',
+      title: 'Đơn giá hoặc khuyến mãi đã thay đổi',
+      reason: 'Giá bán hoặc đợt giảm giá đã thay đổi kể từ lúc sản phẩm được thêm vào hóa đơn.',
+      items: priceChangeData.value.items.map(item => ({
+        name: item.tenSanPham || 'Sản phẩm',
+        variant: '',
+        oldPrice: Number(item.giaCu ?? item.giaTrongGio ?? 0),
+        newPrice: Number(item.giaMoi ?? item.giaHienTai ?? 0),
+        oldPromotion: '',
+        newPromotion: ''
+      }))
+    }
+  }
+
+  return {
+    version: 1,
+    updatedAt: Date.now(),
+    invoiceCode: invoice.code || '',
+    customerName: invoice.customerName || '',
+    recipientName: invoice.customerName || '',
+    recipientPhone: invoice.customerPhone || '',
+    deliveryAddress: invoice.deliveryAddress || '',
+    items,
+    voucher,
+    voucherSuggestion,
+    changeWarning,
+    totalQuantity: items.reduce((sum, item) => sum + item.quantity, 0),
+    subtotal: Number(totalAmount.value || 0),
+    promotionDiscount: 0,
+    voucherDiscount: Number(voucherDiscount.value || 0),
+    shippingFee: Number(shippingFee.value || 0),
+    isDelivery: Boolean(invoice.isDelivery),
+    freeshipApplied: Boolean(isShippingFree.value),
+    finalTotal: Number(finalTotal.value || 0),
+    paymentMethod,
+    paymentMethodLabel: customerDisplayPaymentLabel(paymentMethod),
+    cashAmount,
+    transferAmount,
+    transferContent: transferContentValue,
+    transferQrUrl: transferAmount > 0 ? demoPaymentQrUrl.value : '',
+    bankName: 'MB Bank (970422)',
+    bankAccount: '0988888888',
+    bankAccountName: 'FF T-SHIRT STORE'
+  }
+}
+
+function publishCustomerDisplaySnapshot() {
+  const payload = buildCustomerDisplaySnapshot()
+  try { localStorage.setItem(CUSTOMER_DISPLAY_STORAGE, JSON.stringify(payload)) } catch (e) {}
+  customerDisplayChannel?.postMessage({ type: 'POS_SNAPSHOT', payload })
+}
+
+const publishCustomerDisplayCompletion = ({ invoiceCode, total, customerName, isDelivery }) => {
+  const payload = {
+    version: 1,
+    viewState: 'COMPLETED',
+    updatedAt: Date.now(),
+    expiresAt: Date.now() + 5000,
+    invoiceCode: invoiceCode || '',
+    customerName: customerName || '',
+    finalTotal: Number(total || 0),
+    isDelivery: Boolean(isDelivery),
+    items: []
+  }
+  try { localStorage.setItem(CUSTOMER_DISPLAY_STORAGE, JSON.stringify(payload)) } catch (e) {}
+  customerDisplayChannel?.postMessage({ type: 'ORDER_COMPLETED', payload })
+}
+
+let pendingCustomerDisplayGesture = false
+
+function cleanupCustomerDisplayGestureFallback() {
+  if (typeof window !== 'undefined') {
+    window.removeEventListener('pointerdown', retryOpenCustomerDisplayOnGesture, true)
+    window.removeEventListener('keydown', retryOpenCustomerDisplayOnGesture, true)
+  }
+  pendingCustomerDisplayGesture = false
+}
+
+function retryOpenCustomerDisplayOnGesture() {
+  cleanupCustomerDisplayGestureFallback()
+  publishCustomerDisplaySnapshot()
+  openCustomerDisplayWindow({ focus: true })
+}
+
+const ensureAutoCustomerDisplay = ({ warnIfBlocked = false } = {}) => {
+  publishCustomerDisplaySnapshot()
+  const res = openCustomerDisplayWindow({ focus: true })
+  if (res.blocked) {
+    if (!pendingCustomerDisplayGesture && typeof window !== 'undefined') {
+      pendingCustomerDisplayGesture = true
+      window.addEventListener('pointerdown', retryOpenCustomerDisplayOnGesture, { capture: true, once: true })
+      window.addEventListener('keydown', retryOpenCustomerDisplayOnGesture, { capture: true, once: true })
+    }
+    if (warnIfBlocked) {
+      showToast('Trình duyệt đang chặn tự động mở cửa sổ. Vui lòng bấm vào màn hình hoặc cho phép popup để mở màn hình khách hàng.', 'warning')
+    }
+    return
+  }
+  cleanupCustomerDisplayGestureFallback()
+}
+
+watch(
+    [currentInvoice, totalOriginalAmount, totalAmount, promotionDiscount, voucherDiscount, shippingFee, finalTotal, isShippingFree, betterVoucherSuggestion, showVoucherWarningModal, voucherWarningData, showItemPriceWarningModal, activePriceWarningItems, showPriceChangeModal, priceChangeData],
+    () => publishCustomerDisplaySnapshot(),
+    { deep: true, immediate: true }
+)
 
 
 
@@ -8998,10 +9254,6 @@ const handleConfirmVietQrInModal = async () => {
 
 }
 
-
-
-
-
 let paymentPollingTimer = null
 
 
@@ -9071,6 +9323,53 @@ const transferApiInfo = ref({
 
 
 })
+const demoPaymentQrStatus = ref('idle')
+const demoPaymentQrError = ref('')
+
+const prepareDemoPaymentQr = async (code, amount) => {
+  demoPaymentQrUrl.value = ''
+  demoPaymentQrStatus.value = 'loading'
+  demoPaymentQrError.value = ''
+  try {
+    const sessionRes = await api.post('/api/payment/demo/create', null, {
+      params: { maHoaDon: code, soTien: amount },
+      timeout: 8000
+    })
+    let origin = window.location.origin
+    if (['localhost', '127.0.0.1'].includes(window.location.hostname)) {
+      try {
+        const ipRes = await api.get('/api/pos-sync/lan-ip', { timeout: 3000 })
+        if (ipRes.data?.primaryIp) {
+          origin = `${window.location.protocol}//${ipRes.data.primaryIp}:${window.location.port || '5173'}`
+        }
+      } catch (e) {}
+    }
+    const params = new URLSearchParams({ t: sessionRes.data.token, c: code, a: String(amount) })
+    const paymentUrl = `${origin}/thanh-toan-demo?${params.toString()}`
+    demoPaymentQrUrl.value = generateQrDataUrl(paymentUrl, {
+      margin: 6,
+      errorLevel: 'M'
+    })
+    demoPaymentQrStatus.value = 'ready'
+    publishCustomerDisplaySnapshot()
+  } catch (error) {
+    demoPaymentQrUrl.value = ''
+    demoPaymentQrStatus.value = 'error'
+    demoPaymentQrError.value = error.response?.data?.message || 'Không tạo được phiên thanh toán demo trong 8 giây. Vui lòng thử lại.'
+    console.error('Không thể tạo QR thanh toán demo:', error)
+  }
+}
+
+const retryDemoPaymentQr = () => {
+  if (!currentInvoice.value) return
+  prepareDemoPaymentQr(currentInvoice.value.code || 'POS', transferTargetAmount.value)
+}
+
+const handleDemoQrImageError = () => {
+  demoPaymentQrUrl.value = ''
+  demoPaymentQrStatus.value = 'error'
+  demoPaymentQrError.value = 'Không hiển thị được mã QR cục bộ. Vui lòng tạo lại mã.'
+}
 
 
 
@@ -9158,7 +9457,9 @@ const getVietQrUrl = (amount) => {
 
 
 
-  return `https://img.vietqr.io/image/MB-0988888888-compact2.png?amount=${amt}&addInfo=${encodeURIComponent(noiDung)}&accountName=FF%20TSHIRT%20STORE`
+  return generateQrDataUrl(`VIETQR|970422|0988888888|FF T-SHIRT STORE|${amt}|${noiDung}`, {
+    margin: 6, errorLevel: 'M'
+  })
 
 
 
@@ -9194,7 +9495,9 @@ const getMoMoQrUrl = (amount) => {
 
 
 
-  return `https://api.qrserver.com/v1/create-qr-code/?size=300x300&margin=8&data=2|99|0988888888|FF%20TSHIRT%20STORE||0|0|${amt}|${encodeURIComponent(noiDung)}|transfer_myqr`
+  return generateQrDataUrl(`MOMO|0988888888|FF T-SHIRT STORE|${amt}|${noiDung}`, {
+    margin: 4, errorLevel: 'H', centerLogo: 'momo'
+  })
 
 
 
@@ -9207,14 +9510,7 @@ const getMoMoQrUrl = (amount) => {
 
 
 const transferQrUrl = computed(() => {
-
-  const amt = transferTargetAmount.value
-
-  if (transferApiInfo.value.vietQrUrl) return transferApiInfo.value.vietQrUrl
-
-  if (transferApiInfo.value.qrCodeUrl) return transferApiInfo.value.qrCodeUrl
-
-  return getVietQrUrl(amt)
+  return demoPaymentQrUrl.value
 
 })
 
@@ -9350,6 +9646,10 @@ const fetchTransferInfoFromApi = async (amount) => {
 
   const amt = Math.max(0, Math.round(Number(amount) || 0))
 
+  demoPaymentQrUrl.value = ''
+  demoPaymentQrStatus.value = 'loading'
+  demoPaymentQrError.value = ''
+
 
 
   try {
@@ -9438,6 +9738,8 @@ const fetchTransferInfoFromApi = async (amount) => {
 
       }
 
+      await prepareDemoPaymentQr(code, amt)
+
 
 
     }
@@ -9445,10 +9747,13 @@ const fetchTransferInfoFromApi = async (amount) => {
 
 
   } catch (err) {
-
-
-
-    console.warn('API /api/payment/transfer-info chưa sẵn sàng, dùng fallback cấu hình:', err)
+    transferApiInfo.value = {
+      bankId: 'MB', bankName: 'MB Bank (970422)', accountNo: '0988888888',
+      accountName: 'FF T-SHIRT STORE', content: `FFTSHIRT ${code}`,
+      amount: amt, transactionCode: ''
+    }
+    await prepareDemoPaymentQr(code, amt)
+    console.warn('API thanh toán demo chưa sẵn sàng:', err)
 
 
 
@@ -9746,28 +10051,7 @@ const startPaymentPolling = () => {
 
 
 
-  // Tắt tự động polling thanh toán
-
-
-
-  return
-
-
-
-}
-
-
-
-const _unusedPolling = () => {
-
-
-
-  stopPaymentPolling()
-  stopMobileScannerSync()
-  stopDirectCameraScan()
-
-
-
+  checkPaymentStatus(false)
   paymentPollingTimer = setInterval(() => {
 
 
@@ -9854,9 +10138,26 @@ const stopPaymentPolling = () => {
 
 
 
+const handleShippingConfigUpdated = () => {
+  invalidateShippingConfigCache()
+  if (currentInvoice.value?.isDelivery && !currentInvoice.value?.isManualShippingFee) {
+    autoCalculateShippingFee()
+  }
+}
+
+const handleActiveShiftChangedForScanner = () => {
+  if (!isInViewMode()) return
+  closeMobileScannerDialog()
+  stopMobileScannerSync()
+  stopDirectCameraScan()
+}
+
 onUnmounted(() => {
-
-
+  // Không hủy các lần sync đang chờ khi rời trang: callback đã giữ invoiceId + payload.
+  if (posShippingRecalcTimer) clearTimeout(posShippingRecalcTimer)
+  window.removeEventListener('shipping-config-updated', handleShippingConfigUpdated)
+  window.removeEventListener('focus', handleShippingConfigUpdated)
+  window.removeEventListener('active-shift-changed', handleActiveShiftChangedForScanner)
 
   if (typeof dayCheckTimer !== 'undefined' && dayCheckTimer) clearInterval(dayCheckTimer)
 
@@ -9872,11 +10173,17 @@ onUnmounted(() => {
 
   }
 
+  if (typeof onWindowFocus === 'function') {
+    window.removeEventListener('focus', onWindowFocus)
+  }
+
 
 
   stopPaymentPolling()
   stopMobileScannerSync()
   stopDirectCameraScan()
+  cleanupCustomerDisplayGestureFallback()
+  customerDisplayChannel?.close()
 
 
 
@@ -10359,53 +10666,22 @@ watch(
 
 
 watch(
-
-
-
   [
-
-
-
     totalAmount,
-
-
-
     () => currentInvoice.value?.customerId,
-
-
-
     () => currentInvoice.value?.customerName,
-
-
-
     () => currentInvoice.value?.id,
-
-
-
     availableVouchers
-
-
-
   ],
-
-
-
-  () => {
-
-
-
-    autoApplyBestVoucher()
-
-
-
+  ([newTotal, newCustId, newCustName, newInvId], prevVals = []) => {
+    const [oldTotal, oldCustId, oldCustName, oldInvId] = prevVals
+    const isSameInvoiceUserAction =
+      oldInvId !== undefined &&
+      newInvId === oldInvId &&
+      (newTotal !== oldTotal || newCustId !== oldCustId || newCustName !== oldCustName)
+    autoApplyBestVoucher(isSameInvoiceUserAction)
   },
-
-
-
   { immediate: true }
-
-
-
 )
 
 
@@ -10485,7 +10761,7 @@ const handleCheckout = async () => {
     const v = currentInvoice.value.voucher
 
     const vQty = v.soLuongSuDung != null ? Number(v.soLuongSuDung) : (v.soLuong != null ? Number(v.soLuong) : null)
-    if (vQty !== null && vQty <= 0) {
+    if (!v.voucherSnapshotLocked && vQty !== null && vQty <= 0) {
       showToast(`Phiếu giảm giá "${v.maPhieuGiamGia}" đã hết số lượng sử dụng, hệ thống đã tự động gỡ bỏ voucher.`, 'warning')
       currentInvoice.value.voucher = null
       return
@@ -10714,85 +10990,26 @@ const handleCheckout = async () => {
 
 
     const transferVal = isKetHop
-
-
-
         ? Number(currentInvoice.value.transferAmount || 0)
-
-
-
-        : (currentInvoice.value.paymentMethod === 'CHUYEN_KHOAN' ? finalTotal.value : 0)
-
-
-
-
-
-
+        : (currentInvoice.value.paymentMethod === 'CHUYEN_KHOAN' || currentInvoice.value.paymentMethod === 'VIETQR' ? finalTotal.value : 0)
 
     let resolvedPaymentMethod = 'Tiền mặt'
-
-
-
     const method = currentInvoice.value.paymentMethod
 
-
-
     if (method === 'VIETQR' || method === 'CHUYEN_KHOAN') {
-
-
-
-      resolvedPaymentMethod = 'VietQR'
-
-
-
+      resolvedPaymentMethod = 'Chuyển khoản'
     } else if (method === 'MOMO') {
-
-
-
       resolvedPaymentMethod = 'MoMo'
-
-
-
     } else if (method === 'VNPAY') {
-
-
-
       resolvedPaymentMethod = 'VNPAY'
-
-
-
     } else if (isKetHop) {
-
-
-
       if (cashVal > 0 && transferVal > 0) {
-
-
-
         resolvedPaymentMethod = 'Kết hợp'
-
-
-
       } else if (transferVal > 0) {
-
-
-
-        resolvedPaymentMethod = 'VietQR'
-
-
-
+        resolvedPaymentMethod = 'Chuyển khoản'
       } else {
-
-
-
         resolvedPaymentMethod = 'Tiền mặt'
-
-
-
       }
-
-
-
     }
 
 
@@ -10889,72 +11106,43 @@ const handleCheckout = async () => {
 
 
 
-      chapNhanGiaMoi: Boolean(currentInvoice.value.chapNhanGiaMoi),
+      chapNhanGiaMoi: currentInvoice.value.chapNhanGiaMoi === true ? true : null,
 
-
+      chapNhanVoucherMoi: currentInvoice.value.chapNhanVoucherMoi === true ? true : null,
 
       trangThai: currentInvoice.value.isDelivery ? 2 : 5,
 
-
-
       trangThaiThanhToan: 1,
-
-
 
       phuongThucThanhToan: resolvedPaymentMethod,
 
-
-
-      tienMat: resolvedPaymentMethod.includes('Chuyển khoản') ? 0 : cashVal,
-
-
+      tienMat: (resolvedPaymentMethod === 'Chuyển khoản' || resolvedPaymentMethod === 'VietQR') ? 0 : cashVal,
 
       tienChuyenKhoan: resolvedPaymentMethod === 'Tiền mặt' ? 0 : transferVal,
 
-
-
       ghiChu: (currentInvoice.value.note?.trim() || (currentInvoice.value.isDelivery ? 'Đơn giao hàng từ POS' : 'Thanh toán tại quầy')) + noteExtra,
 
-
-
       chiTietList: (() => {
-
         const aggregatedCartMap = new Map()
-
         for (const item of currentInvoice.value.cart) {
-
           const vid = Number(item.id)
-
           if (!vid) continue
-
           const q = Number(item.quantity || 1)
-
-          if (aggregatedCartMap.has(vid)) {
-
-            aggregatedCartMap.get(vid).soLuong += q
-
+          const uPrice = Number(item.price || 0)
+          const cartKey = `${vid}_${uPrice}`
+          if (aggregatedCartMap.has(cartKey)) {
+            aggregatedCartMap.get(cartKey).soLuong += q
           } else {
-
-            aggregatedCartMap.set(vid, {
-
+            aggregatedCartMap.set(cartKey, {
               sanPhamId: vid,
-
               idChiTietSanPham: vid,
-
               soLuong: q,
-
-              giaDuocTinh: item.price,
-
-              donGia: item.price
-
+              giaDuocTinh: uPrice,
+              donGia: uPrice
             })
-
           }
-
         }
-
         return Array.from(aggregatedCartMap.values())
-
       })()
 
 
@@ -11005,6 +11193,13 @@ const handleCheckout = async () => {
 
     const savedCode = res?.data?.maHoaDon || currentInvoice.value.code
 
+    publishCustomerDisplayCompletion({
+      invoiceCode: savedCode,
+      total: finalTotal.value,
+      customerName: currentInvoice.value.customerName,
+      isDelivery: currentInvoice.value.isDelivery
+    })
+
 
 
     stopPaymentPolling()
@@ -11043,7 +11238,7 @@ const handleCheckout = async () => {
 
     const completedId = currentInvoice.value.id
 
-
+    removeInvoiceVoucherSnapshot(completedId)
 
     waitingInvoices.value = waitingInvoices.value.filter(inv => inv.id !== completedId)
 
@@ -11376,22 +11571,27 @@ const checkNewDayTransition = async () => {
 
 
 const onTabVisibilityChange = () => {
-
-
-
   if (document.visibilityState === 'visible') {
-
-
-
     checkNewDayTransition()
-
-
-
+    if (!showItemPriceWarningModal.value && !showVoucherWarningModal.value) {
+      fetchProductVariants(true)
+      fetchVouchers(true)
+    }
   }
-
-
-
 }
+
+const onWindowFocus = () => {
+  if (!showItemPriceWarningModal.value && !showVoucherWarningModal.value) {
+    fetchProductVariants(true)
+    fetchVouchers(true)
+  }
+}
+
+watch(showProductModal, (isOpen) => {
+  if (isOpen && !showItemPriceWarningModal.value && !showVoucherWarningModal.value) {
+    fetchProductVariants(true)
+  }
+})
 
 
 
@@ -11400,14 +11600,25 @@ const onTabVisibilityChange = () => {
 
 
 onMounted(async () => {
+  ensureAutoCustomerDisplay({ warnIfBlocked: true })
 
 
 
-  dayCheckTimer = setInterval(checkNewDayTransition, 30000)
+  dayCheckTimer = setInterval(() => {
+    checkNewDayTransition()
+    if (document.visibilityState === 'visible' && !showItemPriceWarningModal.value && !showVoucherWarningModal.value) {
+      fetchProductVariants(true)
+      fetchVouchers(true)
+    }
+  }, 30000)
 
 
 
   document.addEventListener('visibilitychange', onTabVisibilityChange)
+  window.addEventListener('focus', onWindowFocus)
+  window.addEventListener('focus', handleShippingConfigUpdated)
+  window.addEventListener('shipping-config-updated', handleShippingConfigUpdated)
+  window.addEventListener('active-shift-changed', handleActiveShiftChangedForScanner)
 
 
 
@@ -11419,11 +11630,7 @@ onMounted(async () => {
 
 
 
-  fetchProductVariants()
-
-
-
-  fetchVouchers()
+  await Promise.all([fetchProductVariants(), fetchVouchers()])
 
 
 
@@ -11547,11 +11754,12 @@ onMounted(async () => {
 
 
 
+    <div class="page-heading-row">
     <div class="page-breadcrumb">
 
 
 
-      <router-link to="/ban-hang" class="crumb-parent">Quản lý bán hàng</router-link>
+      <router-link to="/ban-hang" class="crumb-parent" @click="ensureAutoCustomerDisplay()">Quản lý bán hàng</router-link>
 
 
 
@@ -11563,6 +11771,7 @@ onMounted(async () => {
 
 
 
+    </div>
     </div>
 
 
@@ -11737,19 +11946,11 @@ onMounted(async () => {
 
           <div class="cart-head-bar">
 
-
-
             <div class="cart-title-wrap">
-
-
 
               <span class="cart-title-text">Giỏ hàng</span>
 
-
-
               <span class="cart-count-badge">{{ totalQuantity }} sản phẩm</span>
-
-
 
             </div>
 
@@ -11792,6 +11993,7 @@ onMounted(async () => {
 
 
                     class="barcode-quick-input"
+                    :disabled="isViewOnlyMode"
 
 
 
@@ -11799,7 +12001,7 @@ onMounted(async () => {
 
 
 
-                <button class="btn-scan-barcode" @click="handleBarcodeScan" title="Thêm theo mã">
+                <button class="btn-scan-barcode" :disabled="isViewOnlyMode" @click="handleBarcodeScan" title="Thêm theo mã">
 
 
 
@@ -11832,7 +12034,7 @@ onMounted(async () => {
 
 
               <!-- Nút Bật Camera quét trực tiếp trên máy POS / Điện thoại -->
-              <button type="button" class="btn-direct-camera-scan" @click="startDirectCameraScan" title="Bật camera máy để quét mã vạch / QR">
+              <button type="button" class="btn-direct-camera-scan" :disabled="isViewOnlyMode" @click="startDirectCameraScan" :title="isViewOnlyMode ? 'Chế độ xem không được phép quét sản phẩm' : 'Bật camera máy để quét mã vạch / QR'">
                 <svg viewBox="0 0 24 24" width="16" height="16" stroke="currentColor" stroke-width="2.2" fill="none">
                   <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"></path>
                   <circle cx="12" cy="13" r="4"></circle>
@@ -11846,7 +12048,7 @@ onMounted(async () => {
 
 
 
-              <button class="btn-open-select" @click="showProductModal = true">
+              <button class="btn-open-select" :disabled="isViewOnlyMode" @click="showProductModal = true">
 
 
 
@@ -11954,54 +12156,34 @@ onMounted(async () => {
 
 
 
-              <tr v-else v-for="(item, idx) in currentInvoice.cart" :key="item.id">
-
-
+              <tr
+                v-else
+                v-for="(item, idx) in currentInvoice.cart"
+                :key="`${item.cartKey || item.id}_${item.price}_${idx}`"
+              >
 
                 <td class="text-center font-bold text-muted">{{ idx + 1 }}</td>
 
-
-
                 <td class="text-center">
-
-
 
                   <span class="cart-code-badge" :title="'Mã biến thể CTSP: ' + (item.variantCode || item.code)">{{ item.variantCode || item.code }}</span>
                   <div v-if="item.code && item.variantCode && item.code !== item.variantCode" class="cart-code-sub" style="font-size: 0.72rem; color: #64748b; margin-top: 2px;" title="Mã sản phẩm">{{ item.code }}</div>
 
-
-
                 </td>
-
-
 
                 <td class="text-left font-600">
 
-
-
                   <div class="cart-product-name-wrap">
-
-
 
                     <span class="cart-product-title" :title="item.name || getCartItemName(item)">{{ item.name || getCartItemName(item) }}</span>
 
-
-
                     <span v-if="item.hasDiscount && (item.discountText || item.discountCampaignName)" class="cart-discount-badge" :title="item.discountCampaignName">
-
-
 
                       {{ item.discountText || item.discountCampaignName }}
 
-
-
                     </span>
 
-
-
                   </div>
-
-
 
                 </td>
 
@@ -12048,8 +12230,6 @@ onMounted(async () => {
 
 
                     <button
-
-
 
                         type="button"
 
@@ -12103,7 +12283,7 @@ onMounted(async () => {
 
 
 
-                        :max="getMaxStockForItem(item)"
+                        :max="isOldPriceCartItem(item) ? item.quantity : getMaxStockForItem(item)"
 
 
 
@@ -12115,6 +12295,10 @@ onMounted(async () => {
 
 
 
+	                        v-if="!isOldPriceCartItem(item)"
+
+
+
                         type="button"
 
 
@@ -12123,7 +12307,7 @@ onMounted(async () => {
 
 
 
-                        :disabled="getRemainingStock(item) <= 0"
+	                        :disabled="getRemainingStock(item) <= 0"
 
 
 
@@ -12169,6 +12353,10 @@ onMounted(async () => {
 
                   <span v-else class="cart-price-normal">{{ formatMoney(item.price) }}</span>
 
+                  <div v-if="hasCartPriceChange(item)" class="cart-price-change-note">
+                    Đổi giá: {{ formatMoney(item.previousCartPrice) }} → {{ formatMoney(item.price) }}
+                  </div>
+
 
 
                 </td>
@@ -12176,41 +12364,14 @@ onMounted(async () => {
 
 
                 <td class="text-center">
-
-
-
                   <button class="btn-trash-row" @click="removeFromCart(item)" title="Xóa khỏi giỏ hàng">
-
-
-
                     <svg viewBox="0 0 24 24" width="15" height="15" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" class="trash-icon-svg">
-
-
-
                       <polyline points="3 6 5 6 21 6"></polyline>
-
-
-
                       <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
-
-
-
                       <line x1="10" y1="11" x2="10" y2="17"></line>
-
-
-
                       <line x1="14" y1="11" x2="14" y2="17"></line>
-
-
-
                     </svg>
-
-
-
                   </button>
-
-
-
                 </td>
 
 
@@ -12619,19 +12780,57 @@ onMounted(async () => {
 
                   <label class="group-label-gray">Phí vận chuyển (VNĐ)</label>
 
-                  <span class="ghn-api-badge cursor-pointer" title="Bấm để tính lại cước qua API Giao Hàng Nhanh" @click="triggerRecalculateShippingFee">
+                  <div class="shipping-header-tools">
 
-                    <svg class="ghn-logo-svg" viewBox="0 0 102 24" height="22" fill="none" xmlns="http://www.w3.org/2000/svg">
+                    <button
 
-                      <rect width="46" height="24" rx="4" fill="#F26522"/>
+                      v-if="currentInvoice.isManualShippingFee"
 
-                      <text x="23" y="17" fill="#FFFFFF" font-family="-apple-system, BlinkMacSystemFont, 'Arial Black', sans-serif" font-weight="900" font-size="13" font-style="italic" text-anchor="middle" letter-spacing="0.5">GHN</text>
+                      type="button"
 
-                      <text x="51" y="17" fill="#003366" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif" font-weight="900" font-size="12" font-style="italic" letter-spacing="0.3">Express</text>
+                      class="shipping-mini-btn auto-btn"
 
-                    </svg>
+                      title="Tính lại phí tự động theo cấu hình cửa hàng"
 
-                  </span>
+                      @click="triggerRecalculateShippingFee"
+
+                    >
+
+                      Tự động
+
+                    </button>
+
+                    <button
+
+                      type="button"
+
+                      class="shipping-mini-btn settings-btn"
+
+                      title="Mở Cài đặt phí ship"
+
+                      @click="goToShippingSettings"
+
+                    >
+
+                      Cài đặt
+
+                    </button>
+
+                    <span class="ghn-api-badge cursor-pointer" title="Bấm để tính lại cước theo cấu hình & GHN" @click="triggerRecalculateShippingFee">
+
+                      <svg class="ghn-logo-svg" viewBox="0 0 102 24" height="22" fill="none" xmlns="http://www.w3.org/2000/svg">
+
+                        <rect width="46" height="24" rx="4" fill="#F26522"/>
+
+                        <text x="23" y="17" fill="#FFFFFF" font-family="-apple-system, BlinkMacSystemFont, 'Arial Black', sans-serif" font-weight="900" font-size="13" font-style="italic" text-anchor="middle" letter-spacing="0.5">GHN</text>
+
+                        <text x="51" y="17" fill="#003366" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif" font-weight="900" font-size="12" font-style="italic" letter-spacing="0.3">Express</text>
+
+                      </svg>
+
+                    </span>
+
+                  </div>
 
                 </div>
 
@@ -12677,7 +12876,7 @@ onMounted(async () => {
 
 
 
-                
+
 
 
 
@@ -13023,9 +13222,18 @@ onMounted(async () => {
 
               <label class="group-label-gray">Phiếu giảm giá (Voucher)</label>
 
+              <button
+                type="button"
+                class="btn-select-best-voucher"
+                :disabled="totalAmount <= 0 || isSelectingBestVoucher"
+                @click="selectBestVoucherForCurrentInvoice"
+              >
+                {{ isSelectingBestVoucher ? 'Đang chọn...' : 'Chọn mã giảm giá tốt nhất' }}
+              </button>
 
 
-              
+
+
 
 
 
@@ -13049,7 +13257,7 @@ onMounted(async () => {
 
 
 
-                
+
 
 
 
@@ -13145,7 +13353,7 @@ onMounted(async () => {
 
 
 
-              
+
 
 
 
@@ -13177,7 +13385,7 @@ onMounted(async () => {
 
 
 
-                
+
 
 
 
@@ -13215,12 +13423,7 @@ onMounted(async () => {
 
           <div class="pos-summary-line">
             <span class="line-label">Tổng tiền hàng ({{ totalQuantity }} SP):</span>
-            <span class="line-value font-bold-dark">{{ formatMoney(totalOriginalAmount > 0 ? totalOriginalAmount : totalAmount) }}</span>
-          </div>
-
-          <div v-if="promotionDiscount > 0" class="pos-summary-line discount-line">
-            <span class="line-label">Đợt giảm giá:</span>
-            <span class="line-value text-discount-bold">- {{ formatMoney(promotionDiscount) }}</span>
+            <span class="line-value font-bold-dark">{{ formatMoney(totalAmount) }}</span>
           </div>
 
 
@@ -13257,7 +13460,9 @@ onMounted(async () => {
 
 
 
-            <span class="line-value">+ {{ formatMoney(shippingFee) }}</span>
+            <span v-if="isShippingFree" class="line-value shipping-free-value">MIỄN PHÍ</span>
+
+            <span v-else class="line-value">+ {{ formatMoney(shippingFee) }}</span>
 
 
 
@@ -14390,29 +14595,11 @@ onMounted(async () => {
 
 
                   <!-- Tên sản phẩm -->
-
-
-
                   <td class="td-name">
-
-
-
                     <div class="name-main">{{ p.name }}</div>
-
-
-
                     <div v-if="p.hasDiscount && p.discountCampaignName" class="campaign-pill" :title="p.discountCampaignName">
-
-
-
                       {{ p.discountCampaignName }}
-
-
-
                     </div>
-
-
-
                   </td>
 
 
@@ -14713,51 +14900,12 @@ onMounted(async () => {
 
 
 
-              <template v-for="(pg, idx) in visibleProductModalPages" :key="idx">
-
-
-
-                <span v-if="pg === '...'" class="pg-dots">...</span>
-
-
-
-                <button
-
-
-
-                  v-else
-
-
-
-                  type="button"
-
-
-
-                  class="btn-pager"
-
-
-
-                  :class="{ active: productModalPage === pg }"
-
-
-
-                  @click="changeProductModalPage(pg)"
-
-
-
-                >
-
-
-
-                  {{ pg }}
-
-
-
-                </button>
-
-
-
-              </template>
+              <AdminPageNumbers
+                :current="productModalPage"
+                :total="productModalTotalPages"
+                one-based
+                @select="changeProductModalPage"
+              />
 
 
 
@@ -14853,7 +15001,7 @@ onMounted(async () => {
 
 
 
-    
+
 
 
 
@@ -15046,13 +15194,7 @@ onMounted(async () => {
 
 
               <tbody>
-
-
-
-                <tr v-for="item in currentInvoice.cart" :key="item.id">
-
-
-
+                <tr v-for="(item, idx) in currentInvoice.cart" :key="item.cartKey || (item.id + '_' + item.price + '_' + idx)">
                   <td class="col-prod-name">
 
 
@@ -15131,12 +15273,7 @@ onMounted(async () => {
 
             <div class="cost-row">
               <span>Tổng tiền hàng ({{ totalQuantity }} sản phẩm):</span>
-              <strong>{{ formatMoney(totalOriginalAmount > 0 ? totalOriginalAmount : totalAmount) }}</strong>
-            </div>
-
-            <div v-if="promotionDiscount > 0" class="cost-row discount-row">
-              <span>Đợt giảm giá:</span>
-              <strong class="text-discount">- {{ formatMoney(promotionDiscount) }}</strong>
+              <strong>{{ formatMoney(totalAmount) }}</strong>
             </div>
 
 
@@ -15165,7 +15302,9 @@ onMounted(async () => {
 
 
 
-              <strong>+ {{ formatMoney(shippingFee) }}</strong>
+              <strong v-if="isShippingFree" class="shipping-free-value">MIỄN PHÍ</strong>
+
+              <strong v-else>+ {{ formatMoney(shippingFee) }}</strong>
 
 
 
@@ -15265,6 +15404,206 @@ onMounted(async () => {
 
 
 
+    <!-- Popup Thông báo Warning tự động hiển thị khi thêm sản phẩm đã sửa giá hoặc thay đổi đợt giảm giá -->
+    <div v-if="showItemPriceWarningModal" class="pos-modal-backdrop" style="z-index: 10050;" @click.self="dismissItemPriceWarningModal">
+      <div class="pos-modal-card confirm-order-modal price-change-modal pos-sync-warning-modal">
+        <div class="modal-top">
+          <div class="modal-title-group">
+            <h3 class="modal-title-text" style="color: #b45309;">
+              {{ activePriceWarningItems[0]?.isDiscountChanged ? '⚠️ Cảnh báo: Đợt giảm giá của sản phẩm đã thay đổi' : '⚠️ Cảnh báo: Sản phẩm đã thay đổi giá' }}
+            </h3>
+            <span class="modal-badge-count">Mã HĐ: {{ currentInvoice.code }}</span>
+          </div>
+          <button class="btn-modal-close" @click="dismissItemPriceWarningModal">✕</button>
+        </div>
+
+        <div class="confirm-modal-body">
+          <div class="price-change-warning-box">
+            <strong>Thông báo:</strong>
+            <span v-if="activePriceWarningItems[0]?.isDiscountChanged">
+              Đợt giảm giá (khuyến mãi) áp dụng cho sản phẩm bạn vừa thêm đã thay đổi trên hệ thống.
+            </span>
+            <span v-else>
+              Sản phẩm bạn vừa thêm đã được thay đổi giá trên hệ thống.
+            </span>
+            <br />
+            • Sản phẩm đã thêm trước đó trong giỏ hàng <strong>giữ nguyên đơn giá và đợt giảm giá cũ</strong> (không tự động thay đổi).
+            <br />
+            <span v-if="activePriceWarningItems[0]?.isDiscountChanged">
+              • Bấm <strong>Áp dụng</strong> để thêm sản phẩm theo đợt giảm giá mới, hoặc bấm <strong>Hủy</strong> để không thêm sản phẩm và quay lại màn chọn sản phẩm/giỏ hàng:
+            </span>
+            <span v-else>
+              • Sản phẩm vừa thêm mới vào giỏ hàng được áp dụng theo <strong>đơn giá mới</strong> dưới đây:
+            </span>
+          </div>
+
+          <div class="confirm-items-table-wrap">
+            <table class="confirm-table">
+              <thead>
+                <tr>
+                  <th>Sản phẩm</th>
+                  <th class="text-center">Phân loại</th>
+                  <th v-if="activePriceWarningItems[0]?.isDiscountChanged" class="text-center">Đợt giảm giá (Cũ → Mới)</th>
+                  <th class="text-center">Số lượng</th>
+                  <th class="text-right">Đơn giá cũ</th>
+                  <th class="text-right">Đơn giá mới</th>
+                  <th class="text-right">Chênh lệch</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="(w, wIdx) in activePriceWarningItems" :key="w.id + '_' + wIdx">
+                  <td class="col-prod-name">
+                    <strong>{{ w.name }}</strong>
+                    <div style="font-size: 0.75rem; color: #64748b;">Mã: {{ w.code }}</div>
+                  </td>
+                  <td class="text-center">{{ w.color }} / {{ w.size }}</td>
+                  <td v-if="w.isDiscountChanged" class="text-center" style="font-size: 0.78rem;">
+                    <span style="color: #64748b; text-decoration: line-through;">{{ w.oldDiscountLabel }}</span>
+                    <span style="margin: 0 4px; color: #94a3b8;">→</span>
+                    <strong style="color: #b45309;">{{ w.newDiscountLabel }}</strong>
+                  </td>
+                  <td class="text-center font-bold">{{ w.quantity }}</td>
+                  <td class="text-right" style="color: #64748b; text-decoration: line-through;">{{ formatMoney(w.oldPrice) }}</td>
+                  <td class="text-right font-bold" style="color: #b45309;">{{ formatMoney(w.newPrice) }}</td>
+                  <td class="text-right font-bold" :style="{ color: w.diff > 0 ? '#b91c1c' : '#15803d' }">
+                    {{ w.diff > 0 ? '+' : '' }}{{ formatMoney(w.diff) }}
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="modal-actions-bottom" style="justify-content: flex-end; gap: 10px;">
+          <template v-if="activePriceWarningItems[0]?.isDiscountChanged">
+            <button
+              type="button"
+              class="btn-cancel-modal"
+              @click="cancelDiscountWarningModal"
+            >
+              Hủy
+            </button>
+            <button
+              type="button"
+              class="btn-submit-modal"
+              style="background-color: #b45309;"
+              @click="applyDiscountWarningModal"
+            >
+              Áp dụng
+            </button>
+          </template>
+          <button
+            v-else
+            type="button"
+            class="btn-submit-modal"
+            style="background-color: #b45309;"
+            @click="acknowledgeActivePriceWarnings"
+          >
+            Đã hiểu
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Popup Thông báo Warning tự động hiển thị khi Mã giảm giá (Voucher) thay đổi trên hệ thống -->
+    <div v-if="showVoucherWarningModal && voucherWarningData" class="pos-modal-backdrop" style="z-index: 10055;" @click.self="dismissVoucherWarningModal">
+      <div class="pos-modal-card confirm-order-modal price-change-modal voucher-warning-modal pos-sync-warning-modal">
+        <div class="modal-top">
+          <div class="modal-title-group">
+            <h3 class="modal-title-text" style="color: #b45309;">
+              ⚠️ Cảnh báo: Mã giảm giá (Voucher) đã thay đổi
+            </h3>
+            <span class="modal-badge-count">Mã HĐ: {{ currentInvoice.code }}</span>
+          </div>
+          <button class="btn-modal-close" @click="dismissVoucherWarningModal">✕</button>
+        </div>
+
+        <div class="confirm-modal-body">
+          <div class="price-change-warning-box">
+            <strong>Thông báo:</strong> {{ voucherWarningData.reason || 'Mã giảm giá (phiếu giảm giá) áp dụng cho đơn hàng đã thay đổi trên hệ thống.' }}
+            <br />
+            • Đơn hàng hiện tại chưa tự động thay đổi cho tới khi nhân viên chọn thao tác.
+            <br />
+            • Bấm <strong>Áp dụng</strong> để cập nhật theo phiếu mới; bấm <strong>Hủy</strong> để gỡ phiếu cũ và quay lại hóa đơn chờ:
+          </div>
+
+          <div class="confirm-items-table-wrap voucher-warning-table-wrap">
+            <table class="confirm-table voucher-warning-table">
+              <colgroup>
+                <col class="voucher-code-col" />
+                <col class="voucher-code-col" />
+                <col class="voucher-money-col" />
+                <col class="voucher-money-col" />
+                <col class="voucher-diff-col" />
+              </colgroup>
+              <thead>
+                <tr>
+                  <th>Mã trước đó</th>
+                  <th>Mã mới</th>
+                  <th class="text-right">Giảm cũ</th>
+                  <th class="text-right">Giảm mới</th>
+                  <th class="text-right">Chênh lệch</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>
+                    <template v-if="voucherWarningData.oldVoucher">
+                      <strong style="color: #64748b; text-decoration: line-through;">{{ voucherWarningData.oldVoucher.maPhieuGiamGia }}</strong>
+                      <div style="font-size: 0.76rem; color: #64748b;">
+                        {{ formatVoucherDiscountLabel(voucherWarningData.oldVoucher) }}
+                        <span v-if="formatVoucherDisplayName(voucherWarningData.oldVoucher)">• {{ formatVoucherDisplayName(voucherWarningData.oldVoucher) }}</span>
+                      </div>
+                      <div style="font-size: 0.72rem; color: #94a3b8;">{{ formatVoucherCondition(voucherWarningData.oldVoucher) }}</div>
+                    </template>
+                    <span v-else style="color: #64748b;">Chưa áp dụng mã</span>
+                  </td>
+                  <td>
+                    <template v-if="voucherWarningData.newVoucher">
+                      <strong style="color: #b45309;">{{ voucherWarningData.newVoucher.maPhieuGiamGia }}</strong>
+                      <div style="font-size: 0.76rem; color: #b45309; font-weight: 600;">
+                        {{ formatVoucherDiscountLabel(voucherWarningData.newVoucher) }}
+                        <span v-if="formatVoucherDisplayName(voucherWarningData.newVoucher)">• {{ formatVoucherDisplayName(voucherWarningData.newVoucher) }}</span>
+                      </div>
+                      <div style="font-size: 0.72rem; color: #78350f;">{{ formatVoucherCondition(voucherWarningData.newVoucher) }}</div>
+                    </template>
+                    <span v-else style="color: #b91c1c; font-weight: 600;">Không còn hiệu lực / Gỡ mã</span>
+                  </td>
+                  <td class="text-right voucher-money-value" style="color: #64748b; text-decoration: line-through;">
+                    -{{ formatMoney(voucherWarningData.oldDiscount) }}
+                  </td>
+                  <td class="text-right font-bold voucher-money-value" style="color: #b45309;">
+                    -{{ formatMoney(voucherWarningData.newDiscount) }}
+                  </td>
+                  <td class="text-right font-bold voucher-money-value" :style="{ color: voucherWarningData.diffDiscount >= 0 ? '#15803d' : '#b91c1c' }">
+                    {{ voucherWarningData.diffDiscount >= 0 ? '+' : '' }}{{ formatMoney(voucherWarningData.diffDiscount) }}
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="modal-actions-bottom" style="justify-content: flex-end; gap: 10px;">
+          <button
+            type="button"
+            class="btn-cancel-modal"
+            @click="cancelVoucherWarningModal"
+          >
+            Hủy
+          </button>
+          <button
+            type="button"
+            class="btn-submit-modal"
+            style="background-color: #b45309;"
+            @click="applyVoucherWarningModal"
+          >
+            Áp dụng
+          </button>
+        </div>
+      </div>
+    </div>
+
     <!-- Modal Cảnh báo Đổi giá sản phẩm & Khuyến mãi (Case 1 & 4) -->
 
 
@@ -15273,7 +15612,7 @@ onMounted(async () => {
 
 
 
-      <div class="pos-modal-card confirm-order-modal price-change-modal">
+      <div class="pos-modal-card confirm-order-modal price-change-modal pos-sync-warning-modal">
 
 
 
@@ -15285,7 +15624,7 @@ onMounted(async () => {
 
 
 
-            <h3 class="modal-title-text" style="color: #b45309;">Cảnh báo: Đơn giá hoặc Khuyến mãi đã thay đổi</h3>
+            <h3 class="modal-title-text" style="color: #b45309;">⚠️ Cảnh báo: Đơn giá hoặc Khuyến mãi đã thay đổi</h3>
 
 
 
@@ -15756,7 +16095,7 @@ onMounted(async () => {
 
         <div class="dcm-viewport-wrapper">
           <div id="direct-pos-camera-view" class="dcm-camera-box"></div>
-          
+
           <div class="dcm-aim-overlay">
             <div class="dcm-corner tl"></div>
             <div class="dcm-corner tr"></div>
@@ -15766,18 +16105,6 @@ onMounted(async () => {
           </div>
         </div>
 
-        <!-- Toolbar điều khiển camera -->
-        <div class="dcm-toolbar">
-          <button type="button" @click="switchDirectCamera" class="dcm-tool-btn">🔄 Đổi Camera</button>
-          <button type="button" v-if="supportsDirectTorch" @click="toggleDirectTorch" class="dcm-tool-btn">💡 {{ isDirectTorchOn ? 'Tắt đèn' : 'Bật đèn' }}</button>
-          <button type="button" @click="stopDirectCameraScan" class="dcm-tool-btn dcm-btn-done">✓ Hoàn tất</button>
-        </div>
-
-        <!-- Tóm tắt số lượng món đã quét -->
-        <div class="dcm-cart-summary">
-          <span>Giỏ hàng: <strong>{{ currentInvoice.cart.length }} sản phẩm</strong></span>
-          <span class="dcm-total-amount">Tổng: <strong>{{ formatMoney(currentInvoiceTotalAmount) }}</strong></span>
-        </div>
       </div>
     </div>
 
@@ -15785,7 +16112,7 @@ onMounted(async () => {
     <div v-if="showMobileScannerModal" class="pos-modal-backdrop" @click.self="closeMobileScannerDialog">
       <div class="mobile-scanner-modal-card">
         <button type="button" class="btn-modal-close" @click="closeMobileScannerDialog" title="Đóng">✕</button>
-        
+
         <div class="msm-header">
           <div class="msm-icon">📱</div>
           <div>
@@ -15847,7 +16174,7 @@ onMounted(async () => {
 
             <h3 class="vietqr-modal-title">Thanh toán Chuyển khoản VietQR</h3>
 
-            <span class="vietqr-subtitle">Quét mã bằng bất kỳ ứng dụng ngân hàng hoặc ví điện tử</span>
+            <span class="vietqr-subtitle">Quét mã bằng ứng dụng ngân hàng hoặc ví điện tử</span>
 
           </div>
 
@@ -15867,13 +16194,28 @@ onMounted(async () => {
 
               <img
 
+                  v-if="demoPaymentQrStatus === 'ready' && transferQrUrl"
+
                   :src="transferQrUrl"
 
                   :alt="`Mã VietQR thanh toán ${formatMoney(transferTargetAmount)}`"
 
+                  @error="handleDemoQrImageError"
+
                   class="vietqr-big-code"
 
               />
+
+              <div v-if="demoPaymentQrStatus === 'loading'" class="demo-qr-message">
+                <span class="demo-qr-spinner"></span>
+                <strong>Đang tạo mã QR demo...</strong>
+              </div>
+
+              <div v-if="demoPaymentQrStatus === 'error' || demoPaymentQrStatus === 'idle'" class="demo-qr-message demo-qr-error">
+                <strong>Không tạo được QR demo</strong>
+                <span>{{ demoPaymentQrError || 'Backend demo chưa sẵn sàng.' }}</span>
+                <button type="button" @click="retryDemoPaymentQr">Tạo lại mã QR</button>
+              </div>
 
               <div v-if="currentInvoice.isTransferPaid" class="vietqr-overlay-paid">
 
@@ -15885,7 +16227,9 @@ onMounted(async () => {
 
             <div class="vietqr-scan-guide">
 
-              Hướng camera điện thoại hoặc app ngân hàng để quét mã
+              <strong>FF T-SHIRT STORE</strong>
+              <span>0988888888</span>
+              <b>Số tiền: {{ formatMoney(transferTargetAmount) }}</b>
 
             </div>
 
@@ -15903,9 +16247,9 @@ onMounted(async () => {
 
               <div class="vqr-row">
 
-                <span class="vqr-label">Ngân hàng (BIN)</span>
+                <span class="vqr-label">Ngân hàng</span>
 
-                <span class="vqr-val font-bold text-navy">{{ transferApiInfo.bankName || 'MB Bank (970422)' }}</span>
+                <span class="vqr-val font-bold text-navy">MB Bank (970422)</span>
 
               </div>
 
@@ -15915,9 +16259,9 @@ onMounted(async () => {
 
                 <div class="vqr-val-group">
 
-                  <span class="vqr-val font-bold text-navy text-mono">{{ transferApiInfo.accountNo || '0988888888' }}</span>
+                  <span class="vqr-val font-bold text-navy text-mono">0988888888</span>
 
-                  <button type="button" class="btn-vqr-copy-mini" @click="copyToClipboard(transferApiInfo.accountNo || '0988888888', 'Số tài khoản')">Sao chép</button>
+                  <button type="button" class="btn-vqr-copy-mini" @click="copyToClipboard('0988888888', 'Số tài khoản')">Sao chép</button>
 
                 </div>
 
@@ -15925,7 +16269,7 @@ onMounted(async () => {
 
               <div class="vqr-row">
 
-                <span class="vqr-label">Chủ tài khoản</span>
+                <span class="vqr-label">Người nhận</span>
 
                 <span class="vqr-val font-bold text-navy text-uppercase">{{ transferApiInfo.accountName || 'FF T-SHIRT STORE' }}</span>
 
@@ -15999,27 +16343,9 @@ onMounted(async () => {
 
             <div class="vietqr-staff-notice">
 
-              Kiểm tra khoản tiền đã nhận trong tài khoản ngân hàng trước khi xác nhận. Hệ thống ghi nhận xác nhận thủ công của nhân viên.
+              Vui lòng kiểm tra đúng số tiền và nội dung chuyển khoản trước khi xác nhận thanh toán.
 
             </div>
-
-
-
-            <!-- Checkbox xác nhận -->
-
-            <label class="vietqr-verify-box">
-
-              <input type="checkbox" v-model="currentInvoice.isTransferVerifiedByStaff" />
-
-              <span class="verify-txt">
-
-                Tôi đã kiểm tra đủ <strong>{{ formatMoney(transferTargetAmount) }}</strong> tiền chuyển khoản.
-
-              </span>
-
-            </label>
-
-
 
             <!-- Nút hành động trực tiếp ở cột phải -->
 
@@ -16028,22 +16354,6 @@ onMounted(async () => {
               <button type="button" class="btn-modal-back" @click="closeVietQrModal">
 
                 Đóng
-
-              </button>
-
-              <button
-
-                  type="button"
-
-                  class="btn-modal-confirm-pay"
-
-                  :disabled="isConfirmingPayment"
-
-                  @click="handleConfirmVietQrInModal"
-
-              >
-
-                {{ isConfirmingPayment ? 'Đang xử lý...' : (currentInvoice.isTransferPaid ? 'Đã nhận đủ tiền' : 'Xác nhận đã nhận tiền') }}
 
               </button>
 
@@ -16879,6 +17189,41 @@ onMounted(async () => {
 
 
 
+}
+
+.page-heading-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 16px;
+}
+
+.page-heading-row .page-breadcrumb {
+  margin-bottom: 0;
+}
+
+.btn-customer-display {
+  height: 38px;
+  padding: 0 15px;
+  border: 1px solid #3e5c76;
+  border-radius: 9px;
+  background: #ffffff;
+  color: #314d67;
+  font-size: 0.82rem;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  box-shadow: 0 2px 8px rgba(62, 92, 118, 0.12);
+  transition: all 0.15s ease;
+}
+
+.btn-customer-display:hover {
+  background: #3e5c76;
+  color: #ffffff;
+  transform: translateY(-1px);
 }
 
 
@@ -18164,49 +18509,127 @@ onMounted(async () => {
 
 
 .cart-discount-badge {
-
-
-
   display: inline-flex;
-
-
-
   align-items: center;
-
-
-
   font-size: 0.70rem;
-
-
-
   font-weight: 700;
-
-
-
   padding: 1px 5px;
-
-
-
   border-radius: 4px;
-
-
-
   background-color: #fef2f2;
-
-
-
   color: #dc2626;
-
-
-
   border: 1px solid #fecaca;
-
-
-
   white-space: nowrap;
+}
 
+.btn-cart-header-warning {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 6px;
+  font-size: 0.76rem;
+  font-weight: 700;
+  background-color: #fffbeb;
+  color: #b45309;
+  border: 1px solid #f59e0b;
+  cursor: pointer;
+  transition: all 0.18s ease;
+  box-shadow: 0 1px 2px rgba(245, 158, 11, 0.15);
+}
 
+.btn-cart-header-warning:hover {
+  background-color: #fef3c7;
+  border-color: #d97706;
+  color: #92400e;
+  transform: translateY(-1px);
+}
 
+.btn-cart-price-warning {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 5px;
+  padding: 3px 9px;
+  border-radius: 5px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  background-color: #fffbeb;
+  color: #b45309;
+  border: 1px solid #f59e0b;
+  cursor: pointer;
+  transition: all 0.18s ease;
+  box-shadow: 0 1px 2px rgba(245, 158, 11, 0.14);
+}
+
+.btn-cart-price-warning:hover {
+  background-color: #fef3c7;
+  border-color: #d97706;
+  color: #92400e;
+  transform: translateY(-1px);
+}
+
+.btn-cart-old-price-locked {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 5px;
+  padding: 2px 8px;
+  border-radius: 5px;
+  font-size: 0.71rem;
+  font-weight: 600;
+  background-color: #f8fafc;
+  color: #475569;
+  border: 1px dashed #94a3b8;
+  cursor: pointer;
+  transition: all 0.18s ease;
+}
+
+.btn-cart-old-price-locked:hover {
+  background-color: #f1f5f9;
+  color: #1e293b;
+  border-color: #64748b;
+}
+
+.cart-row-actions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+.btn-warning-row {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  background-color: #fffbeb;
+  color: #d97706;
+  border: 1px solid #fcd34d;
+  cursor: pointer;
+  transition: all 0.18s ease;
+}
+
+.btn-warning-row:hover {
+  background-color: #fef3c7;
+  color: #b45309;
+  border-color: #f59e0b;
+  transform: translateY(-1px);
+}
+
+.modal-price-modified-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 4px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-size: 0.71rem;
+  font-weight: 600;
+  background-color: #fffbeb;
+  color: #b45309;
+  border: 1px solid #fde68a;
 }
 
 
@@ -18499,6 +18922,15 @@ onMounted(async () => {
 
 
 
+}
+
+.cart-price-change-note {
+  margin-top: 4px;
+  color: #dc2626;
+  font-size: 0.68rem;
+  font-weight: 600;
+  line-height: 1.25;
+  white-space: nowrap;
 }
 
 
@@ -20549,6 +20981,12 @@ onMounted(async () => {
 
 }
 
+.shipping-free-value {
+  color: #16a34a !important;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
 
 
 
@@ -20846,6 +21284,30 @@ onMounted(async () => {
 
 
 
+
+.btn-select-best-voucher {
+  border: 1px solid #b9dcca;
+  border-radius: 6px;
+  padding: 3px 8px;
+  background: #f0fdf6;
+  color: #16834d;
+  font-size: 0.68rem;
+  font-weight: 700;
+  line-height: 1.35;
+  cursor: pointer;
+  transition: background-color .16s ease, border-color .16s ease, transform .16s ease;
+}
+
+.btn-select-best-voucher:hover:not(:disabled) {
+  background: #dcfce9;
+  border-color: #6fc49a;
+  transform: translateY(-1px);
+}
+
+.btn-select-best-voucher:disabled {
+  cursor: not-allowed;
+  opacity: .5;
+}
 
 .badge-auto-apply {
 
@@ -29595,6 +30057,7 @@ onMounted(async () => {
 
 
 
+
 .vietqr-overlay-paid {
 
   position: absolute;
@@ -29645,6 +30108,12 @@ onMounted(async () => {
 
   margin-top: 10px;
 
+  display: flex;
+
+  flex-direction: column;
+
+  gap: 3px;
+
   font-size: 0.84rem;
 
   color: #64748b;
@@ -29653,6 +30122,11 @@ onMounted(async () => {
 
   font-weight: 500;
 
+}
+
+.vietqr-scan-guide strong,
+.vietqr-scan-guide b {
+  color: #17324d;
 }
 
 
@@ -29931,7 +30405,53 @@ onMounted(async () => {
 
 }
 
+.demo-qr-message {
+  width: 100%;
+  height: 100%;
+  min-height: 280px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 24px;
+  color: #475569;
+  text-align: center;
+  background: #f8fafc;
+}
 
+.demo-qr-message span {
+  font-size: 0.8rem;
+  line-height: 1.45;
+}
+
+.demo-qr-message button {
+  border: 0;
+  border-radius: 8px;
+  padding: 9px 14px;
+  background: #0756a5;
+  color: white;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.demo-qr-error {
+  color: #b91c1c;
+  background: #fff7f7;
+}
+
+.demo-qr-spinner {
+  width: 34px;
+  height: 34px;
+  border: 4px solid #dbeafe;
+  border-top-color: #0756a5;
+  border-radius: 50%;
+  animation: demo-qr-spin .8s linear infinite;
+}
+
+@keyframes demo-qr-spin {
+  to { transform: rotate(360deg); }
+}
 
 .btn-modal-back {
 
@@ -30131,6 +30651,38 @@ onMounted(async () => {
 
   margin-bottom: 2px;
 
+  gap: 8px;
+
+}
+
+.shipping-header-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.shipping-mini-btn {
+  border: 1px solid #d5cfc2;
+  background: #ffffff;
+  color: #496883;
+  border-radius: 6px;
+  padding: 2px 8px;
+  font-size: 0.74rem;
+  font-weight: 700;
+  cursor: pointer;
+  line-height: 1.4;
+  transition: all 0.15s ease;
+}
+
+.shipping-mini-btn:hover {
+  background: #eaf2f6;
+  border-color: #496883;
+}
+
+.shipping-mini-btn.auto-btn {
+  color: #b45309;
+  border-color: #fcd34d;
+  background: #fffbeb;
 }
 
 
@@ -30337,6 +30889,16 @@ onMounted(async () => {
   transform: translateY(-1px);
 }
 
+.btn-direct-camera-scan:disabled,
+.btn-scan-barcode:disabled,
+.btn-open-select:disabled,
+.barcode-quick-input:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+  transform: none;
+  filter: grayscale(45%);
+}
+
 .direct-camera-modal-card {
   background: #0f172a;
   color: #fff;
@@ -30424,45 +30986,6 @@ onMounted(async () => {
   box-shadow: 0 0 8px #ef4444;
   animation: laser-scan 1.8s ease-in-out infinite alternate;
 }
-.dcm-toolbar {
-  display: flex;
-  gap: 8px;
-  margin-top: 12px;
-}
-.dcm-tool-btn {
-  flex: 1;
-  background: #1e293b;
-  color: #f1f5f9;
-  border: 1px solid #334155;
-  padding: 10px 8px;
-  border-radius: 8px;
-  font-size: 13px;
-  font-weight: 600;
-  cursor: pointer;
-  text-align: center;
-}
-.dcm-btn-done {
-  background: #10b981;
-  color: #fff;
-  border: none;
-}
-.dcm-cart-summary {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  background: #1e293b;
-  padding: 10px 14px;
-  border-radius: 10px;
-  margin-top: 10px;
-  font-size: 13px;
-  color: #cbd5e1;
-}
-.dcm-total-amount {
-  color: #fbbf24;
-  font-weight: 700;
-  font-size: 15px;
-}
-
 /* ==================== NÚT & MODAL MÁY QUÉT ĐIỆN THOẠI KHÔNG DÂY ==================== */
 .btn-open-mobile-scanner {
   display: inline-flex;
@@ -30632,5 +31155,176 @@ onMounted(async () => {
 
 }
 
+</style>
+
+<style scoped>
+.pos-sync-warning-modal {
+  width: min(980px, calc(100vw - 24px));
+  max-width: 980px;
+  overflow: hidden;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  box-shadow: 0 24px 65px rgba(15, 23, 42, 0.24);
+}
+
+.pos-sync-warning-modal .modal-top {
+  min-height: 68px;
+  padding: 18px 22px;
+  border-bottom: 1px solid #e8edf3;
+  background: #ffffff;
+}
+
+.pos-sync-warning-modal .modal-title-group {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.pos-sync-warning-modal .modal-title-text {
+  color: #b45309 !important;
+  font-size: 1.05rem;
+  line-height: 1.35;
+}
+
+.pos-sync-warning-modal .modal-badge-count {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.pos-sync-warning-modal .confirm-modal-body {
+  padding: 20px 22px 4px;
+}
+
+.pos-sync-warning-modal .price-change-warning-box {
+  margin-bottom: 14px;
+  padding: 13px 15px;
+  border-color: #f6cf68;
+  border-radius: 8px;
+  background: #fffbeb;
+  color: #92400e;
+  line-height: 1.55;
+}
+
+.pos-sync-warning-modal .confirm-items-table-wrap {
+  width: 100%;
+  margin-bottom: 0;
+  border-radius: 9px;
+}
+
+.pos-sync-warning-modal .confirm-table th {
+  padding: 11px 12px;
+  background: #f3f6fa;
+  color: #334155;
+}
+
+.pos-sync-warning-modal .confirm-table td {
+  padding: 12px;
+}
+
+.pos-sync-warning-modal .modal-actions-bottom {
+  min-height: 76px;
+  margin-top: 0;
+  padding: 18px 22px;
+  border-top: 0;
+  background: #fff;
+  gap: 10px;
+}
+
+.pos-sync-warning-modal .btn-cancel-modal,
+.pos-sync-warning-modal .btn-submit-modal {
+  min-width: 92px;
+  min-height: 40px;
+  border-radius: 8px;
+  font-weight: 700;
+}
+
+.pos-sync-warning-modal .btn-modal-close {
+  flex: 0 0 auto;
+}
+
+@media (max-width: 760px) {
+  .pos-sync-warning-modal {
+    width: calc(100vw - 12px);
+    max-height: calc(100vh - 12px);
+  }
+
+  .pos-sync-warning-modal .modal-top,
+  .pos-sync-warning-modal .confirm-modal-body,
+  .pos-sync-warning-modal .modal-actions-bottom {
+    padding-left: 14px;
+    padding-right: 14px;
+  }
+}
+</style>
+
+<style scoped>
+.voucher-warning-modal {
+  width: min(980px, calc(100vw - 24px));
+  max-width: 980px;
+}
+
+.voucher-warning-table-wrap {
+  width: 100%;
+  overflow: hidden;
+  border-radius: 10px;
+}
+
+.voucher-warning-table {
+  width: 100%;
+  min-width: 0;
+  table-layout: fixed;
+}
+
+.voucher-warning-table .voucher-code-col {
+  width: 30%;
+}
+
+.voucher-warning-table .voucher-money-col {
+  width: 13%;
+}
+
+.voucher-warning-table .voucher-diff-col {
+  width: 14%;
+}
+
+.voucher-warning-table th {
+  padding: 11px 12px;
+  white-space: nowrap;
+}
+
+.voucher-warning-table td {
+  padding: 12px;
+  vertical-align: top;
+}
+
+.voucher-warning-table th:nth-child(n + 3),
+.voucher-warning-table td:nth-child(n + 3),
+.voucher-money-value {
+  white-space: nowrap !important;
+  word-break: keep-all;
+}
+
+.voucher-money-value {
+  vertical-align: middle !important;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 760px) {
+  .voucher-warning-modal {
+    width: calc(100vw - 12px);
+  }
+
+  .voucher-warning-table {
+    min-width: 0;
+    font-size: 0.76rem;
+  }
+
+  .voucher-warning-table th,
+  .voucher-warning-table td {
+    padding-left: 8px;
+    padding-right: 8px;
+  }
+}
 </style>
 

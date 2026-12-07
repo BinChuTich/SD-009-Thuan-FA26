@@ -113,6 +113,18 @@ public class SanPhamService {
                 predicates.add(cb.equal(root.get("trangThai"), req.getTrangThai()));
             }
 
+            if (Boolean.TRUE.equals(req.getConHang()) && query != null) {
+                jakarta.persistence.criteria.Subquery<Long> subquery = query.subquery(Long.class);
+                jakarta.persistence.criteria.Root<ChiTietSanPham> ctRoot = subquery.from(ChiTietSanPham.class);
+                subquery.select(cb.literal(1L))
+                        .where(
+                                cb.equal(ctRoot.get("idSanPham"), root),
+                                cb.equal(ctRoot.get("trangThai"), 1),
+                                cb.greaterThan(ctRoot.get("soLuong"), 0)
+                        );
+                predicates.add(cb.exists(subquery));
+            }
+
             return cb.and(predicates.toArray(new Predicate[0]));
         };
     }

@@ -10,13 +10,14 @@ import { formatCurrency } from '@/utils/dinhDang.js'
 
 import { addToCart, setCheckoutItems, cartItems, cartCount, NEUTRAL_PRODUCT_PLACEHOLDER, resolveProductImageUrl } from '@/utils/luuTruGioHang.js'
 
-import { getProductById, MOCK_PRODUCTS_CATALOG, getProductSalesMap, attachSalesCountToProducts } from '@/utils/danhMucSanPham.js'
+import { getProductById, MOCK_PRODUCTS_CATALOG, getProductSalesMap, attachSalesCountToProducts, getMergedProducts } from '@/utils/danhMucSanPham.js'
 
 import ThuVienHinhAnh from '@/components/ChiTietSanPham/ThuVienHinhAnh.vue'
 
 import ThongTinMoTa from '@/components/ChiTietSanPham/ThongTinMoTa.vue'
 
 import SanPhamLienQuan from '@/components/ChiTietSanPham/SanPhamLienQuan.vue'
+import { showAppToast } from '@/utils/thongBaoDialog.js'
 
 
 
@@ -62,16 +63,7 @@ const showAddedModal = ref(false)
 
 
 const triggerToast = (msg) => {
-
-  toastMessage.value = msg
-
-  showToast.value = true
-
-  setTimeout(() => {
-
-    showToast.value = false
-
-  }, 2200)
+  showAppToast(msg, 'warning')
 
 }
 
@@ -91,9 +83,9 @@ const loadProductData = async (id) => {
 
       const [resProd, resVar] = await Promise.all([
 
-        api.get(`/api/san-pham/${id}`),
+        api.get(`/api/san-pham/${id}`, { params: { _ts: Date.now() } }),
 
-        api.get(`/api/chi-tiet-san-pham/by-san-pham/${id}`)
+        api.get(`/api/chi-tiet-san-pham/by-san-pham/${id}`, { params: { _ts: Date.now() } })
 
       ])
 
@@ -287,9 +279,22 @@ const loadProductData = async (id) => {
       })
     }
 
-    // 3. Tạo danh sách allImages: đúng 1 ảnh đại diện cho mỗi màu sắc
+    // 3. Gallery chỉ lấy ảnh hiện tại của biến thể theo màu.
+    // Không trộn anhDaiDien/hinhAnhs cũ của sản phẩm vì chúng có thể là ảnh trước khi cập nhật.
     const imgs = []
     const colorToImgIndex = new Map()
+
+    const addImage = (rawUrl) => {
+      if (!rawUrl) return -1
+      const cleanUrl = String(rawUrl).includes('|') ? String(rawUrl).split('|', 2)[1].trim() : String(rawUrl).trim()
+      if (!cleanUrl) return -1
+      let idx = imgs.indexOf(cleanUrl)
+      if (idx === -1) {
+        imgs.push(cleanUrl)
+        idx = imgs.length - 1
+      }
+      return idx
+    }
 
     const distinctColorIds = []
     if (Array.isArray(varData)) {
@@ -301,18 +306,17 @@ const loadProductData = async (id) => {
     }
 
     distinctColorIds.forEach(cId => {
-      const imgUrl = colorMap.get(cId) || prodData?.anhDaiDien
+      const variantForColor = Array.isArray(varData)
+        ? varData.find(v => v.idMauSac === cId && Number(v.trangThai ?? 1) === 1 && v.anhDaiDien)
+        : null
+      const imgUrl = variantForColor?.anhDaiDien || colorMap.get(cId)
       if (imgUrl) {
-        let idx = imgs.indexOf(imgUrl)
-        if (idx === -1) {
-          imgs.push(imgUrl)
-          idx = imgs.length - 1
-        }
-        colorToImgIndex.set(cId, idx)
+        const idx = addImage(imgUrl)
+        if (idx >= 0) colorToImgIndex.set(cId, idx)
       }
     })
 
-    // Nếu không có ảnh màu nào, dùng ảnh đại diện sản phẩm hoặc placeholder
+    // Chỉ fallback ảnh sản phẩm khi dữ liệu thực sự không có bất kỳ ảnh biến thể/màu nào.
     if (imgs.length === 0) {
       if (prodData?.anhDaiDien) imgs.push(prodData.anhDaiDien)
       else imgs.push(NEUTRAL_PRODUCT_PLACEHOLDER)
@@ -364,13 +368,13 @@ const loadProductData = async (id) => {
 
       const resRelated = await api.get('/api/san-pham', {
 
-        params: { page: 0, size: 6, trangThai: 1 }
+        params: { page: 0, size: 6, trangThai: 1, conHang: true, _ts: Date.now() }
 
       })
 
       const relatedList = resRelated.data?.content || (Array.isArray(resRelated.data) ? resRelated.data : [])
 
-      relatedProducts.value = relatedList.filter(p => p.id != id)
+      relatedProducts.value = getMergedProducts(relatedList).filter(p => p.id != id)
 
       try { await attachSalesCountToProducts(relatedProducts.value) } catch (e) {}
 
@@ -402,7 +406,7 @@ const currentVariant = computed(() => {
 
   return variants.value.find(
 
-    v => v.idMauSac === selectedColorId.value && v.idKichCo === selectedSizeId.value
+      v => v.idMauSac === selectedColorId.value && v.idKichCo === selectedSizeId.value
 
   ) || null
 
@@ -416,6 +420,19 @@ const isProductDiscontinued = computed(() => {
 
   return product.value && product.value.trangThai != null && Number(product.value.trangThai) === 0
 
+})
+
+const totalAvailableStock = computed(() => {
+  if (variants.value.length > 0) {
+    return variants.value
+      .filter(v => Number(v.trangThai ?? 1) === 1)
+      .reduce((sum, v) => sum + Number(v.soLuongTon ?? v.soLuong ?? 0), 0)
+  }
+  return Number(product.value?.tongSoLuong ?? product.value?.soLuongTon ?? 0)
+})
+
+const isProductHiddenOutOfStock = computed(() => {
+  return Boolean(product.value && !isProductDiscontinued.value && totalAvailableStock.value <= 0)
 })
 
 
@@ -444,11 +461,19 @@ const currentStock = computed(() => {
 
   return currentVariant.value.soLuongTon != null
 
-    ? currentVariant.value.soLuongTon
+      ? currentVariant.value.soLuongTon
 
-    : (currentVariant.value.soLuong || 0)
+      : (currentVariant.value.soLuong || 0)
 
 })
+
+const currentVariantInCart = computed(() => {
+  if (!currentVariant.value?.id) return null
+  return cartItems.value.find(item => String(item.variantId) === String(currentVariant.value.id)) || null
+})
+
+const quantityAlreadyInCart = computed(() => Number(currentVariantInCart.value?.quantity || 0))
+const remainingCanAdd = computed(() => Math.max(0, Number(currentStock.value || 0) - quantityAlreadyInCart.value))
 
 
 
@@ -642,7 +667,7 @@ const availableSizes = computed(() => {
 
       const matchVariant = variants.value.find(
 
-        item => item.idKichCo === v.idKichCo && item.idMauSac === selectedColorId.value
+          item => item.idKichCo === v.idKichCo && item.idMauSac === selectedColorId.value
 
       )
 
@@ -836,9 +861,17 @@ const handleAddToCart = () => {
 
   const rawStock = currentVariant.value.soLuongTon != null ? currentVariant.value.soLuongTon : (currentVariant.value.soLuong != null ? currentVariant.value.soLuong : 99)
   const maxStock = Number(rawStock)
-  const existingInCart = cartItems.value.find(item => item.variantId === currentVariant.value.id)
+  const existingInCart = cartItems.value.find(item => String(item.variantId) === String(currentVariant.value.id))
   if (existingInCart && existingInCart.quantity >= maxStock) {
-    triggerToast(`Sản phẩm trong giỏ hàng đã đạt giới hạn tồn kho tối đa (${maxStock} sản phẩm)!`)
+    triggerToast(`Trong giỏ đã có đủ ${existingInCart.quantity}/${maxStock} sản phẩm của màu và size này.`)
+    return
+  }
+
+  const existingQty = Number(existingInCart?.quantity || 0)
+  const requestedQty = Math.max(1, Number(quantity.value) || 1)
+  const canAdd = Math.max(0, maxStock - existingQty)
+  if (existingQty + requestedQty > maxStock) {
+    triggerToast(`Trong giỏ đã có ${existingQty} sản phẩm. Kho còn ${maxStock}, bạn chỉ có thể thêm tối đa ${canAdd} sản phẩm nữa.`)
     return
   }
 
@@ -848,7 +881,7 @@ const handleAddToCart = () => {
     const sizeName = selectedSizeName.value || currentVariant.value?.tenKichThuoc || ''
 
     // Lấy số lượng thực tế của biến thể này trong giỏ hàng sau khi ấn thêm
-    const inCart = cartItems.value.find(item => item.variantId === currentVariant.value.id)
+    const inCart = cartItems.value.find(item => String(item.variantId) === String(currentVariant.value.id))
     const currentQtyInCart = inCart ? inCart.quantity : quantity.value
 
     addedItemInfo.value = {
@@ -898,11 +931,19 @@ const handleBuyNow = () => {
 
   }
 
+  const existingInCart = cartItems.value.find(item => String(item.variantId) === String(currentVariant.value.id))
+  const existingQty = Number(existingInCart?.quantity || 0)
+  const requestedQty = Math.max(1, Number(quantity.value) || 1)
+  if (existingQty + requestedQty > Number(currentStock.value)) {
+    triggerToast(`Trong giỏ đã có ${existingQty} sản phẩm. Bạn chỉ có thể mua thêm tối đa ${Math.max(0, Number(currentStock.value) - existingQty)} sản phẩm nữa.`)
+    return
+  }
+
 
 
   addToCart(product.value, currentVariant.value, quantity.value)
 
-  const itemToBuy = cartItems.value.find(i => i.variantId === currentVariant.value.id)
+  const itemToBuy = cartItems.value.find(i => String(i.variantId) === String(currentVariant.value.id))
 
   if (itemToBuy) {
 
@@ -998,6 +1039,16 @@ watch(() => route.params.id, (newId) => {
 
 })
 
+let lastAutoRefreshAt = 0
+const refreshProductAfterAdminUpdate = () => {
+  if (document.visibilityState !== 'visible' || !route.params.id) return
+  const now = Date.now()
+  // focus và visibilitychange thường chạy liền nhau, chỉ cần tải lại một lần.
+  if (now - lastAutoRefreshAt < 1000) return
+  lastAutoRefreshAt = now
+  loadProductData(route.params.id)
+}
+
 
 
 onMounted(() => {
@@ -1008,11 +1059,17 @@ onMounted(() => {
 
   }
 
+  window.addEventListener('focus', refreshProductAfterAdminUpdate)
+  document.addEventListener('visibilitychange', refreshProductAfterAdminUpdate)
+
 })
 
 onUnmounted(() => {
 
   if (campaignTimer) clearInterval(campaignTimer)
+
+  window.removeEventListener('focus', refreshProductAfterAdminUpdate)
+  document.removeEventListener('visibilitychange', refreshProductAfterAdminUpdate)
 
 })
 
@@ -1060,6 +1117,20 @@ onUnmounted(() => {
 
 
 
+      <div v-else-if="isProductHiddenOutOfStock" class="product-hidden-wrap">
+        <div class="product-hidden-state">
+          <div class="hidden-state-badge">TẠM HẾT HÀNG</div>
+          <h2>Sản phẩm hiện tạm hết hàng</h2>
+          <p>
+            Sản phẩm này đã được tạm ẩn khỏi cửa hàng do hết tồn kho và sẽ tự động hiển thị lại ngay khi cửa hàng cập nhật thêm hàng.
+          </p>
+          <button type="button" class="btn-back-to-shop" @click="router.push('/cua-hang')">
+            Quay lại cửa hàng
+          </button>
+        </div>
+        <SanPhamLienQuan v-if="relatedProducts.length" :related-products="relatedProducts" />
+      </div>
+
       <div v-else-if="product" class="product-main-view">
 
         <div class="detail-grid-layout">
@@ -1068,13 +1139,13 @@ onUnmounted(() => {
 
           <ThuVienHinhAnh
 
-            :images="allImages"
+              :images="allImages"
 
-            v-model:active-index="activeImgIndex"
+              v-model:active-index="activeImgIndex"
 
-            :product-name="product.tenSanPham"
+              :product-name="product.tenSanPham"
 
-            :discount-percent="activeDiscountPercentForGallery"
+              :discount-percent="activeDiscountPercentForGallery"
 
           />
 
@@ -1176,15 +1247,15 @@ onUnmounted(() => {
 
                   <button
 
-                    v-for="c in availableColors"
+                      v-for="c in availableColors"
 
-                    :key="c.id"
+                      :key="c.id"
 
-                    class="option-pill"
+                      class="option-pill"
 
-                    :class="{ selected: selectedColorId === c.id }"
+                      :class="{ selected: selectedColorId === c.id }"
 
-                    @click="handleSelectColor(c)"
+                      @click="handleSelectColor(c)"
 
                   >
 
@@ -1206,13 +1277,13 @@ onUnmounted(() => {
 
                   <button
 
-                    v-for="s in availableSizes"
+                      v-for="s in availableSizes"
 
-                    :key="s.id"
+                      :key="s.id"
 
-                    class="option-pill"
+                      class="option-pill"
 
-                    :class="{
+                      :class="{
 
                       selected: selectedSizeId === s.id,
 
@@ -1220,9 +1291,9 @@ onUnmounted(() => {
 
                     }"
 
-                    :disabled="s.stock <= 0"
+                      :disabled="s.stock <= 0"
 
-                    @click="selectedSizeId = s.id"
+                      @click="selectedSizeId = s.id"
 
                   >
 
@@ -1245,16 +1316,16 @@ onUnmounted(() => {
                   <button class="step-btn" :disabled="currentStock <= 0 || quantity <= 1" @click="decreaseQty">-</button>
 
                   <input
-                    type="number"
-                    class="qty-input"
-                    :value="currentStock <= 0 ? 0 : quantity"
-                    min="1"
-                    :max="currentStock > 0 ? currentStock : 1"
-                    :disabled="currentStock <= 0 || isCurrentVariantDiscontinued"
-                    @input="handleQtyInput"
-                    @change="handleQtyBlur"
-                    @blur="handleQtyBlur"
-                    @keydown.enter="$event.target.blur()"
+                      type="number"
+                      class="qty-input"
+                      :value="currentStock <= 0 ? 0 : quantity"
+                      min="1"
+                      :max="currentStock > 0 ? currentStock : 1"
+                      :disabled="currentStock <= 0 || isCurrentVariantDiscontinued"
+                      @input="handleQtyInput"
+                      @change="handleQtyBlur"
+                      @blur="handleQtyBlur"
+                      @keydown.enter="$event.target.blur()"
                   />
 
                   <button class="step-btn" :disabled="currentStock <= 0 || quantity >= currentStock" @click="increaseQty">+</button>
@@ -1267,25 +1338,31 @@ onUnmounted(() => {
 
                 </span>
 
+                <span v-if="currentVariant && quantityAlreadyInCart > 0" class="in-cart-helper">
+                  Trong giỏ: <strong>{{ quantityAlreadyInCart }}</strong>
+                  <template v-if="remainingCanAdd > 0"> · Có thể thêm {{ remainingCanAdd }}</template>
+                  <template v-else> · Đã đạt tối đa</template>
+                </span>
+
               </div>
 
             </div>
 
 
 
-                        <!-- Nút Thao tác: Thêm vào giỏ hàng cao cấp chuẩn thương hiệu -->
+            <!-- Nút Thao tác: Thêm vào giỏ hàng cao cấp chuẩn thương hiệu -->
 
             <div class="action-buttons-single">
 
               <button
 
-                class="btn-add-to-cart-primary"
+                  class="btn-add-to-cart-primary"
 
-                :disabled="isCurrentVariantDiscontinued || currentStock <= 0"
+                  :disabled="isCurrentVariantDiscontinued || currentStock <= 0"
 
-                :class="{ 'btn-discontinued': isCurrentVariantDiscontinued }"
+                  :class="{ 'btn-discontinued': isCurrentVariantDiscontinued }"
 
-                @click="handleAddToCart"
+                  @click="handleAddToCart"
 
               >
 
@@ -1333,7 +1410,7 @@ onUnmounted(() => {
 
     </div>
 
-  
+
 
     <!-- ======================================================== -->
 
@@ -1347,13 +1424,13 @@ onUnmounted(() => {
 
         <div
 
-          v-if="showCartSuccessModal"
+            v-if="showCartSuccessModal"
 
-          class="csc-backdrop"
+            class="csc-backdrop"
 
-          @mouseenter="clearTimeout(cartSuccessTimer)"
+            @mouseenter="clearTimeout(cartSuccessTimer)"
 
-          @mouseleave="cartSuccessTimer = setTimeout(() => { showCartSuccessModal = false }, 2500)"
+            @mouseleave="cartSuccessTimer = setTimeout(() => { showCartSuccessModal = false }, 2500)"
 
         >
 
@@ -1363,7 +1440,13 @@ onUnmounted(() => {
 
             <div class="csc-header">
 
-              <h3 class="csc-title">Thêm vào giỏ hàng thành công</h3>
+              <div class="csc-success-heading">
+                <span class="csc-check-icon">✓</span>
+                <div>
+                  <h3 class="csc-title">Đã thêm vào giỏ hàng</h3>
+                  <p>Sản phẩm đang chờ bạn thanh toán</p>
+                </div>
+              </div>
 
               <button class="csc-close-btn" @click="closeCartSuccess" aria-label="Đóng">✕</button>
 
@@ -1383,11 +1466,11 @@ onUnmounted(() => {
 
                 <img
 
-                  :src="addedItemInfo.image || activeImage"
+                    :src="addedItemInfo.image || activeImage"
 
-                  :alt="addedItemInfo.name"
+                    :alt="addedItemInfo.name"
 
-                  class="csc-thumb-img"
+                    class="csc-thumb-img"
 
                 />
 
@@ -1395,9 +1478,9 @@ onUnmounted(() => {
 
                 <span
 
-                  v-if="addedItemInfo.originalPrice && addedItemInfo.originalPrice > addedItemInfo.price"
+                    v-if="addedItemInfo.originalPrice && addedItemInfo.originalPrice > addedItemInfo.price"
 
-                  class="csc-thumb-discount-tag"
+                    class="csc-thumb-discount-tag"
 
                 >
 
@@ -1431,9 +1514,13 @@ onUnmounted(() => {
 
             <div class="csc-footer">
 
+              <button type="button" class="btn-csc-continue" @click="closeCartSuccess">
+                Tiếp tục mua
+              </button>
+
               <router-link to="/gio-hang" class="btn-csc-action-cart" @click="closeCartSuccess">
 
-                <span>XEM GIỎ HÀNG</span>
+                <span>Xem giỏ hàng</span>
 
                 <span class="csc-arrow">&rarr;</span>
 
@@ -1456,6 +1543,67 @@ onUnmounted(() => {
 
 
 <style scoped>
+
+.product-hidden-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 32px;
+}
+
+.product-hidden-state {
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 16px;
+  padding: 56px 24px;
+  text-align: center;
+  max-width: 720px;
+  width: 100%;
+  margin: 16px auto 0;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.04);
+}
+
+.hidden-state-badge {
+  display: inline-block;
+  background: #f1f5f9;
+  color: #496883;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.8px;
+  padding: 6px 14px;
+  border-radius: 999px;
+  margin-bottom: 14px;
+}
+
+.product-hidden-state h2 {
+  margin: 0 0 10px;
+  font-size: 24px;
+  font-weight: 700;
+  color: #1e293b;
+}
+
+.product-hidden-state p {
+  margin: 0 auto 24px;
+  max-width: 520px;
+  font-size: 15px;
+  line-height: 1.6;
+  color: #64748b;
+}
+
+.btn-back-to-shop {
+  background: #496883;
+  color: #ffffff;
+  border: none;
+  border-radius: 10px;
+  padding: 12px 24px;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.2s ease;
+}
+
+.btn-back-to-shop:hover {
+  background: #3b556b;
+}
 
 .product-detail-page {
 
@@ -2449,6 +2597,21 @@ onUnmounted(() => {
 
 }
 
+.in-cart-helper {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 5px 9px;
+  border-radius: 8px;
+  background: #fff7ed;
+  border: 1px solid #fed7aa;
+  color: #c2410c;
+  font-size: 11.5px;
+  line-height: 1.2;
+}
+
+.in-cart-helper strong { font-weight: 900; }
+
 
 
 @media (max-width: 640px) {
@@ -2849,6 +3012,70 @@ onUnmounted(() => {
   line-height: 1.15;
   box-shadow: 0 2px 5px rgba(220, 38, 38, 0.4);
   z-index: 2;
+}
+
+@media (max-width: 580px) {
+  .detail-page-container {
+    padding-inline: 10px;
+  }
+
+  .detail-grid-layout {
+    gap: 20px;
+    padding: 14px;
+    border-radius: 14px;
+  }
+
+  .product-title-main {
+    font-size: clamp(21px, 6vw, 27px);
+    line-height: 1.3;
+  }
+
+  .btn-add-to-cart-primary {
+    min-height: 48px;
+    height: auto;
+    padding: 12px 16px;
+  }
+}
+
+/* Toast thêm giỏ hàng – lớp cuối để thay thế thiết kế cũ. */
+.csc-modal-card {
+  width: 390px;
+  max-width: calc(100vw - 24px);
+  padding: 16px;
+  border-radius: 16px;
+  border: 1px solid #e5e7eb;
+  box-shadow: 0 18px 45px rgba(15,23,42,.18), 0 3px 10px rgba(15,23,42,.06);
+}
+
+.csc-success-heading { display:flex; align-items:center; gap:10px; min-width:0; }
+.csc-check-icon { width:36px; height:36px; display:grid; place-items:center; flex-shrink:0; border-radius:50%; background:#ecfdf5; border:1px solid #a7f3d0; color:#059669; font-size:19px; font-weight:900; }
+.csc-success-heading p { margin:2px 0 0; color:#64748b; font-size:11px; }
+.csc-title { font-size:15px; font-weight:800; }
+.csc-close-btn { width:30px; height:30px; flex-shrink:0; padding:0; border-radius:50%; background:#f8fafc; color:#64748b; }
+.csc-divider { margin:0 -16px 14px; }
+.csc-body { align-items:flex-start; gap:12px; margin-bottom:16px; }
+.csc-thumb-wrapper { width:76px; height:90px; border-radius:10px; }
+.csc-thumb-img { object-fit:contain; background:#f8fafc; }
+.csc-product-details { flex:1; min-width:0; }
+.csc-product-title { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; white-space:normal; font-size:14px; font-weight:750; }
+.csc-product-variant { font-size:12px; }
+.csc-product-price-row { justify-content:flex-start; flex-wrap:wrap; }
+.csc-sale-price { color:#ee4d2d; }
+.csc-product-qty { margin-left:auto; font-size:11px; }
+.csc-footer { display:grid; grid-template-columns:.9fr 1.1fr; gap:8px; }
+.btn-csc-continue,.btn-csc-action-cart { min-height:42px; border-radius:9px; font-size:12.5px; font-weight:750; }
+.btn-csc-continue { border:1px solid #cbd5e1; background:#fff; color:#475569; cursor:pointer; }
+.btn-csc-continue:hover { background:#f8fafc; border-color:#94a3b8; }
+.btn-csc-action-cart { padding:10px 14px; border:1px solid #ee4d2d; background:#ee4d2d; color:#fff; letter-spacing:0; }
+.btn-csc-action-cart:hover { background:#d94327; color:#fff; }
+
+@media (max-width:420px) {
+  .csc-backdrop { left:8px; right:8px; }
+  .csc-modal-card { width:100%; max-width:100%; padding:14px; border-radius:14px; }
+  .csc-divider { margin-inline:-14px; }
+  .csc-thumb-wrapper { width:68px; height:82px; }
+  .csc-product-qty { margin-left:0; }
+  .csc-footer { grid-template-columns:1fr 1.15fr; }
 }
 </style>
 

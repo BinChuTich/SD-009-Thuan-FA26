@@ -460,7 +460,9 @@ class QRCodeModel {
   make() {
     if (this.typeNumber < 1) {
       let typeNumber = 1
-      for (typeNumber = 1; typeNumber < 10; typeNumber++) {
+      // Bộ bảng RS bên dưới hỗ trợ tới QR version 10. URL thanh toán MoMo
+      // có chữ ký dài nên phải cho phép chọn version 10 thay vì dừng ở 9.
+      for (typeNumber = 1; typeNumber < 11; typeNumber++) {
         const rsBlocks = QRRSBlock.getRSBlocks(typeNumber, this.errorCorrectLevel)
         const buffer = new QRBitBuffer()
         let totalDataCount = 0
@@ -716,7 +718,15 @@ export function generateQrSvg(text, options = {}) {
   const margin = options.margin !== undefined ? options.margin : 2
   const color = options.color || '#000000'
   const bgColor = options.bgColor || '#ffffff'
-  const level = options.errorLevel || QRErrorCorrectLevel.M
+  const errorLevels = {
+    L: QRErrorCorrectLevel.L,
+    M: QRErrorCorrectLevel.M,
+    Q: QRErrorCorrectLevel.Q,
+    H: QRErrorCorrectLevel.H
+  }
+  const level = typeof options.errorLevel === 'string'
+    ? (errorLevels[options.errorLevel.toUpperCase()] || QRErrorCorrectLevel.M)
+    : (options.errorLevel || QRErrorCorrectLevel.M)
 
   let qr
   try {
@@ -724,7 +734,8 @@ export function generateQrSvg(text, options = {}) {
     qr.addData(content)
     qr.make()
   } catch {
-    qr = new QRCodeModel(4, QRErrorCorrectLevel.L)
+    // Thử lại với mức sửa lỗi thấp hơn nhưng vẫn tự chọn kích thước phù hợp.
+    qr = new QRCodeModel(0, QRErrorCorrectLevel.L)
     qr.addData(content)
     qr.make()
   }
@@ -741,9 +752,35 @@ export function generateQrSvg(text, options = {}) {
     }
   }
 
+  let centerLogo = ''
+  if (options.centerLogo === 'vietqr') {
+    // Giữ logo nhỏ để không che quá nhiều module dữ liệu trên camera điện thoại.
+    const logoSize = count * 0.10
+    const logoX = margin + (count - logoSize) / 2
+    const logoY = margin + (count - logoSize) / 2
+    const iconPadding = logoSize * 0.14
+    const iconScale = (logoSize - iconPadding * 2) / 48
+    centerLogo = `<g shape-rendering="geometricPrecision">
+      <rect x="${logoX}" y="${logoY}" width="${logoSize}" height="${logoSize}" rx="1" fill="#ffffff" />
+      <g transform="translate(${logoX + iconPadding} ${logoY + iconPadding}) scale(${iconScale})">
+        <path fill="#e51f32" d="M8 11c3.2-2 7.1-.9 8.8 2.2L24 26.1l7.2-12.9c1.7-3.1 5.6-4.2 8.8-2.2 3 1.9 3.9 5.8 2.1 8.8L29.8 40c-1.2 2-3.4 3.2-5.8 3.2S19.4 42 18.2 40L5.9 19.8C4.1 16.8 5 12.9 8 11Z" />
+      </g>
+    </g>`
+  } else if (options.centerLogo === 'momo') {
+    const logoSize = count * 0.14
+    const logoX = margin + (count - logoSize) / 2
+    const logoY = margin + (count - logoSize) / 2
+    centerLogo = `<g shape-rendering="geometricPrecision">
+      <rect x="${logoX}" y="${logoY}" width="${logoSize}" height="${logoSize}" rx="1" fill="#ffffff" />
+      <rect x="${logoX + logoSize * 0.08}" y="${logoY + logoSize * 0.08}" width="${logoSize * 0.84}" height="${logoSize * 0.84}" rx="1" fill="#a50064" />
+      <text x="${margin + count / 2}" y="${margin + count / 2}" fill="#ffffff" font-family="Arial,sans-serif" font-size="${logoSize * 0.24}" font-weight="900" text-anchor="middle" dominant-baseline="central">momo</text>
+    </g>`
+  }
+
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${viewBoxSize} ${viewBoxSize}" shape-rendering="crispEdges" style="display:block;width:100%;height:100%;">
     <rect width="${viewBoxSize}" height="${viewBoxSize}" fill="${bgColor}" />
     ${rects}
+    ${centerLogo}
   </svg>`
 }
 

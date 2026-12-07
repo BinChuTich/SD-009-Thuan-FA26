@@ -14,6 +14,9 @@ import {
 } from '@/utils/luuTruGioHang.js'
 import { formatCurrency } from '@/utils/dinhDang.js'
 import { currentClientUser, isClientLoggedIn } from '@/utils/taiKhoanKhachHang.js'
+import { createBrandedQrDataUrl } from '@/utils/brandedQr.js'
+import { showAppToast } from '@/utils/thongBaoDialog.js'
+import { getShippingConfig, calculateGhnShippingFee, invalidateShippingConfigCache } from '@/services/ghnService.js'
 import SoDiaChiGiaoHang from '@/components/ThanhToan/SoDiaChiGiaoHang.vue'
 import PhuongThucThanhToan from '@/components/ThanhToan/PhuongThucThanhToan.vue'
 import XemLaiDonHang from '@/components/ThanhToan/XemLaiDonHang.vue'
@@ -123,12 +126,18 @@ const loadCustomerData = async () => {
   }
 }
 
-onMounted(() => {
-  loadCustomerData()
-  loadVouchers()
+onMounted(async () => {
+  window.addEventListener('shipping-config-updated', handleShippingConfigUpdated)
+  window.addEventListener('focus', handleShippingConfigUpdated)
+  await refreshCheckoutShippingConfig()
+  await loadCustomerData()
+  await loadVouchers()
+  await updateCheckoutShippingFee()
 })
 
 onUnmounted(() => {
+  window.removeEventListener('shipping-config-updated', handleShippingConfigUpdated)
+  window.removeEventListener('focus', handleShippingConfigUpdated)
   stopPaymentPolling()
   stopVnpayTracking()
 })
@@ -180,6 +189,10 @@ const checkoutSubtotal = computed(() => {
 const availableVouchers = ref([])
 const showVoucherModal = ref(false)
 const appliedVoucher = ref(getCheckoutVoucher())
+const initialVoucherSnapshots = ref({})
+const showVoucherWarningModal = ref(false)
+const voucherWarningData = ref(null)
+const keepPreviousVoucherValue = ref(false)
 
 const loadVouchers = async () => {
   try {
@@ -192,7 +205,16 @@ const loadVouchers = async () => {
       if (v.ngayBatDau && new Date(v.ngayBatDau) > now) return false
       if (v.ngayKetThuc && new Date(v.ngayKetThuc) < now) return false
       return true
+    }).sort((a, b) => {
+      const usableA = isVoucherUsableForCheckout(a) ? 1 : 0
+      const usableB = isVoucherUsableForCheckout(b) ? 1 : 0
+      if (usableA !== usableB) return usableB - usableA
+      const discountA = calculateVoucherDiscount(a, checkoutSubtotal.value)
+      const discountB = calculateVoucherDiscount(b, checkoutSubtotal.value)
+      if (discountA !== discountB) return discountB - discountA
+      return Number(a.hoaDonToiThieu || 0) - Number(b.hoaDonToiThieu || 0)
     })
+    initialVoucherSnapshots.value = Object.fromEntries(list.map(v => [String(v.id), JSON.parse(JSON.stringify(v))]))
   } catch (err) {
     console.warn('Lỗi tải danh sách voucher:', err)
   }
@@ -209,7 +231,9 @@ function calculateVoucherDiscount(v, subtotal) {
 
   if (isPercentVoucher(v)) {
     const percent = Number(v.giaTriGiamGia || 0)
-    let amount = (subtotal * percent) / 100
+    // Phiếu phần trăm: giảm theo tỷ lệ trên tổng hàng hiện tại. giamToiDa
+    // chỉ là mức trần, không phải số tiền được trừ mặc định.
+    let amount = Math.round((subtotal * percent) / 100)
     if (v.giamToiDa && Number(v.giamToiDa) > 0 && amount > Number(v.giamToiDa)) {
       amount = Number(v.giamToiDa)
     }
@@ -233,10 +257,17 @@ function formatVoucherDiscountLabel(v) {
 
 const voucherDiscount = computed(() => {
   if (!appliedVoucher.value) return 0
-  if (appliedVoucher.value.discount != null && appliedVoucher.value.giaTriGiamGia == null) {
-    return Math.min(appliedVoucher.value.discount, checkoutSubtotal.value)
+  // Voucher chuyển từ giỏ hàng có thông tin đầy đủ nằm trong `raw`. Không sử
+  // dụng lại `discount` đã đóng băng vì tổng tiền có thể đã thay đổi.
+  const liveVoucher = availableVouchers.value.find(v =>
+    String(v.id) === String(appliedVoucher.value.id)
+      || String(v.maPhieuGiamGia || '') === String(appliedVoucher.value.code || '')
+  )
+  const source = liveVoucher || appliedVoucher.value.raw || appliedVoucher.value
+  if (source?.giaTriGiamGia != null) {
+    return calculateVoucherDiscount(source, checkoutSubtotal.value)
   }
-  return calculateVoucherDiscount(appliedVoucher.value, checkoutSubtotal.value)
+  return Math.min(Number(appliedVoucher.value.discount || 0), checkoutSubtotal.value)
 })
 
 const betterVoucherSuggestion = computed(() => {
@@ -289,9 +320,152 @@ const selectVoucher = (v) => {
     giaTriGiamGia: v.giaTriGiamGia,
     giamToiDa: v.giamToiDa,
     hoaDonToiThieu: v.hoaDonToiThieu,
+    soLuongSuDung: v.soLuongSuDung,
+    ngayBatDau: v.ngayBatDau,
+    ngayKetThuc: v.ngayKetThuc,
+    trangThai: v.trangThai,
+    hinhThuc: v.hinhThuc,
     discount: calculateVoucherDiscount(v, checkoutSubtotal.value)
   }
   showVoucherModal.value = false
+}
+
+const isVoucherUsableForCheckout = (v) => {
+  if (!v || Number(v.trangThai ?? 1) !== 1) return false
+  if (v.soLuongSuDung != null && Number(v.soLuongSuDung) <= 0) return false
+  const now = Date.now()
+  if (v.ngayBatDau && new Date(v.ngayBatDau).getTime() > now) return false
+  if (v.ngayKetThuc && new Date(v.ngayKetThuc).getTime() < now) return false
+  if (Number(v.hoaDonToiThieu || 0) > checkoutSubtotal.value) return false
+  const customerIds = Array.isArray(v.idKhachHangList) ? v.idKhachHangList.map(String) : []
+  if (customerIds.length > 0) {
+    const customerId = currentClientUser.value?.id
+    if (!customerId || !customerIds.includes(String(customerId))) return false
+  }
+  return calculateVoucherDiscount(v, checkoutSubtotal.value) > 0
+}
+
+const voucherSnapshotChanged = (oldV, liveV) => {
+  if (!oldV || !liveV) return true
+  const oldCode = oldV.code || oldV.maPhieuGiamGia || ''
+  return oldCode !== (liveV.maPhieuGiamGia || '')
+    || String(oldV.name || oldV.tenPhieuGiamGia || '') !== String(liveV.tenPhieuGiamGia || '')
+    || Number(oldV.loaiPhieuGiamGia ?? 0) !== Number(liveV.loaiPhieuGiamGia ?? 0)
+    || Number(oldV.giaTriGiamGia ?? 0) !== Number(liveV.giaTriGiamGia ?? 0)
+    || Number(oldV.giamToiDa ?? 0) !== Number(liveV.giamToiDa ?? 0)
+    || Number(oldV.hoaDonToiThieu ?? 0) !== Number(liveV.hoaDonToiThieu ?? 0)
+    || Number(oldV.trangThai ?? 1) !== Number(liveV.trangThai ?? 1)
+    || (Number(oldV.soLuongSuDung ?? 1) <= 0) !== (Number(liveV.soLuongSuDung ?? 1) <= 0)
+    || (oldV.ngayBatDau != null && String(oldV.ngayBatDau) !== String(liveV.ngayBatDau || ''))
+    || (oldV.ngayKetThuc != null && String(oldV.ngayKetThuc) !== String(liveV.ngayKetThuc || ''))
+}
+
+const toAppliedVoucher = (v) => v ? ({
+  id: v.id,
+  code: v.maPhieuGiamGia,
+  name: v.tenPhieuGiamGia,
+  loaiPhieuGiamGia: v.loaiPhieuGiamGia,
+  giaTriGiamGia: v.giaTriGiamGia,
+  giamToiDa: v.giamToiDa,
+  hoaDonToiThieu: v.hoaDonToiThieu,
+  soLuongSuDung: v.soLuongSuDung,
+  ngayBatDau: v.ngayBatDau,
+  ngayKetThuc: v.ngayKetThuc,
+  trangThai: v.trangThai,
+  hinhThuc: v.hinhThuc,
+  discount: calculateVoucherDiscount(v, checkoutSubtotal.value)
+}) : null
+
+const findBestLiveVoucher = (list) => list
+  .filter(isVoucherUsableForCheckout)
+  .sort((a, b) => calculateVoucherDiscount(b, checkoutSubtotal.value) - calculateVoucherDiscount(a, checkoutSubtotal.value))[0] || null
+
+const openClientVoucherWarning = (reason, oldVoucher, newVoucher, oldVoucherUsable = false) => {
+  voucherWarningData.value = {
+    reason,
+    oldVoucher,
+    newVoucher,
+    oldDiscount: oldVoucher ? calculateVoucherDiscount(oldVoucher, checkoutSubtotal.value) : 0,
+    newDiscount: newVoucher ? calculateVoucherDiscount(newVoucher, checkoutSubtotal.value) : 0,
+    oldVoucherUsable
+  }
+  showClientConfirmModal.value = false
+  showVoucherWarningModal.value = true
+}
+
+const checkVoucherBeforeOrder = async () => {
+  try {
+    const res = await api.get('/api/phieu-giam-gia', { params: { _ts: Date.now() } })
+    const liveList = Array.isArray(res.data) ? res.data : []
+    const current = appliedVoucher.value
+    const liveCurrent = current
+      ? liveList.find(v => String(v.id) === String(current.id) || v.maPhieuGiamGia === current.code)
+      : null
+    const best = findBestLiveVoucher(liveList)
+
+    if (current && (!liveCurrent || !isVoucherUsableForCheckout(liveCurrent))) {
+      const reason = !liveCurrent
+        ? `Phiếu giảm giá “${current.code}” đã bị xóa khỏi hệ thống.`
+        : `Phiếu giảm giá “${current.code}” đã ngưng hoạt động, hết hạn, hết lượt sử dụng hoặc không còn đủ điều kiện.`
+      openClientVoucherWarning(reason, current, best && String(best.id) !== String(current.id) ? best : null, false)
+      return false
+    }
+
+    if (current && voucherSnapshotChanged(current, liveCurrent)) {
+      openClientVoucherWarning(`Phiếu giảm giá “${current.code}” vừa được admin chỉnh sửa. Vui lòng kiểm tra mức giảm và điều kiện mới.`, current, liveCurrent, true)
+      return false
+    }
+
+    const currentDiscount = current ? calculateVoucherDiscount(liveCurrent || current, checkoutSubtotal.value) : 0
+    const bestDiscount = best ? calculateVoucherDiscount(best, checkoutSubtotal.value) : 0
+    if (best && String(best.id) !== String(current?.id) && bestDiscount > currentDiscount) {
+      const originalBest = initialVoucherSnapshots.value[String(best.id)] || null
+      const existedAtLoad = !!originalBest
+      const wasAddedOrModified = !originalBest || voucherSnapshotChanged(originalBest, best)
+      if (!wasAddedOrModified) return true
+      openClientVoucherWarning(
+        existedAtLoad
+          ? `Phiếu giảm giá “${best.maPhieuGiamGia}” hiện có mức ưu đãi tốt hơn phiếu đang dùng.`
+          : `Admin vừa thêm phiếu giảm giá mới “${best.maPhieuGiamGia}” có mức ưu đãi tốt hơn cho đơn hàng.`,
+        current,
+        best,
+        !!current
+      )
+      return false
+    }
+    return true
+  } catch (error) {
+    console.warn('Không thể kiểm tra lại voucher trước khi đặt hàng:', error)
+    return true
+  }
+}
+
+const cancelVoucherWarning = async () => {
+  // Hủy cảnh báo đồng nghĩa dừng đặt hàng và quay lại checkout để khách
+  // chủ động chọn lại một phiếu còn hợp lệ, không mở lại popup xác nhận.
+  appliedVoucher.value = null
+  keepPreviousVoucherValue.value = false
+  sessionStorage.removeItem('fftshirt_checkout_voucher')
+  showVoucherWarningModal.value = false
+  voucherWarningData.value = null
+  showClientConfirmModal.value = false
+  await loadVouchers()
+  showVoucherModal.value = true
+}
+
+const applyVoucherWarning = () => {
+  const next = voucherWarningData.value?.newVoucher || null
+  appliedVoucher.value = toAppliedVoucher(next)
+  keepPreviousVoucherValue.value = false
+  if (next) initialVoucherSnapshots.value[String(next.id)] = JSON.parse(JSON.stringify(next))
+  if (appliedVoucher.value) {
+    sessionStorage.setItem('fftshirt_checkout_voucher', JSON.stringify(appliedVoucher.value))
+  } else {
+    sessionStorage.removeItem('fftshirt_checkout_voucher')
+  }
+  showVoucherWarningModal.value = false
+  voucherWarningData.value = null
+  showClientConfirmModal.value = true
 }
 
 const removeAppliedVoucher = () => {
@@ -299,10 +473,69 @@ const removeAppliedVoucher = () => {
   sessionStorage.removeItem('fftshirt_checkout_voucher')
 }
 
+const calculatedShippingFee = ref(null)
+const shippingConfigState = ref({
+  apDungMienPhiShip: true,
+  nguongMienPhiShip: 500000,
+  apDungFreeshipOnline: true,
+  phiNgoaiThanhHaNoi: 30000
+})
+const shippingDescText = ref('')
+
+const refreshCheckoutShippingConfig = async () => {
+  try {
+    shippingConfigState.value = await getShippingConfig({ forceRefresh: true })
+  } catch (e) {}
+}
+
+const updateCheckoutShippingFee = async () => {
+  if (!selectedProvince.value && !streetAddress.value) {
+    calculatedShippingFee.value = null
+    shippingDescText.value = ''
+    return
+  }
+  try {
+    const res = await calculateGhnShippingFee({
+      provinceName: selectedProvince.value,
+      districtName: selectedDistrict.value,
+      wardName: selectedWard.value,
+      fullAddress: fullDeliveryAddress.value,
+      weightGram: Math.max(250, activeCheckoutItems.value.length * 250),
+      insuranceValue: checkoutSubtotal.value,
+      orderSubtotal: checkoutSubtotal.value,
+      channel: 'ONLINE'
+    })
+    if (res && res.fee != null) {
+      calculatedShippingFee.value = Number(res.fee)
+      shippingDescText.value = res.regionDescription || ''
+    }
+  } catch (e) {}
+}
+
+const handleShippingConfigUpdated = async () => {
+  invalidateShippingConfigCache()
+  await refreshCheckoutShippingConfig()
+  await updateCheckoutShippingFee()
+}
+
+watch([selectedProvince, selectedDistrict, selectedWard, streetAddress, checkoutSubtotal], () => {
+  updateCheckoutShippingFee()
+})
+
 // Tính tiền
 const shippingFee = computed(() => {
-  if (checkoutSubtotal.value >= 499000 || checkoutSubtotal.value === 0 || appliedVoucher.value?.code === 'FREESHIP') return 0
-  return 30000
+  if (checkoutSubtotal.value === 0 || appliedVoucher.value?.code === 'FREESHIP') return 0
+  if (calculatedShippingFee.value != null) return calculatedShippingFee.value
+  const cfg = shippingConfigState.value
+  if (
+    cfg &&
+    cfg.apDungMienPhiShip !== false &&
+    cfg.apDungFreeshipOnline !== false &&
+    checkoutSubtotal.value >= Number(cfg.nguongMienPhiShip ?? 500000)
+  ) {
+    return 0
+  }
+  return Number(cfg?.phiNgoaiThanhHaNoi ?? 30000)
 })
 
 const finalTotal = computed(() => {
@@ -576,14 +809,18 @@ const handleConfirmTransferManual = async () => {
       orderSuccess.value = true
       return
     }
-    await api.post('/api/payment/confirm-transfer', {
-      maHoaDon: code,
-      soTien: qrAmount.value || Number(createdOrder.value?.tienSauGiamGia || 0),
-      ghiChu: 'Khách hàng xác nhận đã chuyển khoản VietQR Napas 247'
-    })
+    // Khách không được tự đánh dấu đơn là đã thanh toán (API confirm-transfer chỉ dành cho nhân viên).
+    // Đơn được ghi nhận đã thanh toán khi webhook ngân hàng báo tiền về, khi quét QR demo,
+    // hoặc khi nhân viên cửa hàng xác nhận.
     stopPaymentPolling()
     showVietQrModal.value = false
     orderSuccess.value = true
+    showAppToast(
+      'Đơn hàng đang chờ cửa hàng xác nhận thanh toán. Trạng thái sẽ tự cập nhật khi cửa hàng nhận được tiền.',
+      'info',
+      6000,
+      'Đã ghi nhận yêu cầu'
+    )
   } catch (err) {
     stopPaymentPolling()
     showVietQrModal.value = false
@@ -593,7 +830,7 @@ const handleConfirmTransferManual = async () => {
   }
 }
 
-const handleOpenConfirmModal = () => {
+const handleOpenConfirmModal = async () => {
   emptyCartWarning.value = false
 
   if (activeCheckoutItems.value.length === 0) {
@@ -628,6 +865,7 @@ const handleOpenConfirmModal = () => {
     return
   }
 
+  if (!await checkVoucherBeforeOrder()) return
   showClientConfirmModal.value = true
 }
 
@@ -652,6 +890,7 @@ const handleConfirmPlaceOrder = async () => {
       tongTien: Math.round(Number(checkoutSubtotal.value)),
       phiVanChuyen: shippingFee.value,
       giamGia: voucherDiscount.value,
+      giuVoucherCu: keepPreviousVoucherValue.value,
       chiTiet: activeCheckoutItems.value.map(i => ({
         idChiTietSanPham: i.variantId,
         soLuong: i.quantity,
@@ -679,7 +918,8 @@ const handleConfirmPlaceOrder = async () => {
 
       try {
         const tfRes = await api.get('/api/payment/transfer-info', {
-          params: { maHoaDon: orderCode, soTien: orderTotal }
+          params: { maHoaDon: orderCode, soTien: orderTotal },
+          timeout: 8000
         })
         vietQrData.value = tfRes.data
       } catch (e) {
@@ -691,8 +931,14 @@ const handleConfirmPlaceOrder = async () => {
           soTaiKhoan: '0988888888',
           tenChuTaiKhoan: 'FF TSHIRT VIETNAM',
           noiDungChuyenKhoan: `FFTSHIRT ${orderCode}`,
-          vietQrUrl: `https://img.vietqr.io/image/MB-0988888888-compact2.png?amount=${orderTotal}&addInfo=${encodeURIComponent('FFTSHIRT ' + orderCode)}&accountName=FF%20TSHIRT%20VIETNAM`
+          vietQrUrl: ''
         }
+      }
+      const demoQuery = new URLSearchParams({ code: orderCode, amount: String(orderTotal) }).toString()
+      const demoUrl = `${window.location.origin}/thanh-toan/vietqr-demo?${demoQuery}`
+      vietQrData.value = {
+        ...(vietQrData.value || {}),
+        vietQrUrl: await createBrandedQrDataUrl(demoUrl, 'vietqr')
       }
       showVietQrModal.value = true
       startPaymentPolling(orderCode)
@@ -971,6 +1217,68 @@ const handleConfirmPlaceOrder = async () => {
       </div>
     </transition>
 
+    <!-- Cảnh báo voucher thay đổi / hết hiệu lực / có voucher mới tốt hơn -->
+    <transition name="modal-fade">
+      <div v-if="showVoucherWarningModal && voucherWarningData" class="order-modal-backdrop" @click.self="cancelVoucherWarning">
+        <div class="voucher-change-dialog">
+          <div class="voucher-warning-head">
+            <div>
+              <h3>⚠ Cảnh báo: Phiếu giảm giá đã thay đổi</h3>
+              <p>Kiểm tra lại ưu đãi trước khi đặt hàng</p>
+            </div>
+            <button class="modal-close-x" @click="cancelVoucherWarning">&times;</button>
+          </div>
+
+          <div class="voucher-warning-content">
+            <div class="voucher-warning-message">
+              <strong>Thông báo:</strong> {{ voucherWarningData.reason }}
+              <div>Đơn hàng chưa được đặt. Nhấn Hủy để quay lại chọn phiếu tốt nhất, hoặc áp dụng phiếu mới để tiếp tục.</div>
+            </div>
+
+            <div class="voucher-compare-grid">
+              <div class="voucher-compare-card old">
+                <span class="compare-label">Phiếu trước đó</span>
+                <template v-if="voucherWarningData.oldVoucher">
+                  <strong>{{ voucherWarningData.oldVoucher.code || voucherWarningData.oldVoucher.maPhieuGiamGia }}</strong>
+                  <span>{{ formatVoucherDiscountLabel(voucherWarningData.oldVoucher) }}</span>
+                  <small>Đơn từ {{ formatCurrency(voucherWarningData.oldVoucher.hoaDonToiThieu || 0) }}</small>
+                  <b>-{{ formatCurrency(voucherWarningData.oldDiscount) }}</b>
+                </template>
+                <span v-else>Chưa áp dụng phiếu</span>
+              </div>
+
+              <div class="voucher-change-arrow">→</div>
+
+              <div class="voucher-compare-card new">
+                <span class="compare-label">Phiếu áp dụng mới</span>
+                <template v-if="voucherWarningData.newVoucher">
+                  <strong>{{ voucherWarningData.newVoucher.maPhieuGiamGia }}</strong>
+                  <span>{{ formatVoucherDiscountLabel(voucherWarningData.newVoucher) }}</span>
+                  <small>Đơn từ {{ formatCurrency(voucherWarningData.newVoucher.hoaDonToiThieu || 0) }}</small>
+                  <b>-{{ formatCurrency(voucherWarningData.newDiscount) }}</b>
+                </template>
+                <strong v-else class="voucher-unavailable">Không còn phiếu hợp lệ</strong>
+              </div>
+            </div>
+
+            <div class="voucher-difference-row">
+              <span>Chênh lệch mức giảm</span>
+              <strong :class="voucherWarningData.newDiscount - voucherWarningData.oldDiscount >= 0 ? 'positive' : 'negative'">
+                {{ voucherWarningData.newDiscount - voucherWarningData.oldDiscount >= 0 ? '+' : '' }}{{ formatCurrency(voucherWarningData.newDiscount - voucherWarningData.oldDiscount) }}
+              </strong>
+            </div>
+          </div>
+
+          <div class="voucher-warning-actions">
+            <button type="button" class="btn-voucher-warning-cancel" @click="cancelVoucherWarning">Hủy</button>
+            <button type="button" class="btn-voucher-warning-apply" @click="applyVoucherWarning">
+              {{ voucherWarningData.newVoucher ? 'Áp dụng phiếu mới' : 'Gỡ phiếu không hợp lệ' }}
+            </button>
+          </div>
+        </div>
+      </div>
+    </transition>
+
     <!-- ==========================================================
          MODAL 2: BƯỚC XÁC NHẬN ĐƠN HÀNG TRƯỚC KHI ĐẶT
     ========================================================== -->
@@ -1035,13 +1343,9 @@ const handleConfirmPlaceOrder = async () => {
                 </div>
                 <div class="cp-row">
                   <span>Tổng tiền hàng:</span>
-                  <span>{{ formatCurrency(checkoutOriginalSubtotal > 0 ? checkoutOriginalSubtotal : checkoutSubtotal) }}</span>
+                  <span>{{ formatCurrency(checkoutSubtotal) }}</span>
                 </div>
-                <div v-if="promotionDiscount > 0" class="cp-row text-success">
-                  <span>Đợt giảm giá:</span>
-                  <span>-{{ formatCurrency(promotionDiscount) }}</span>
-                </div>
-                <div v-if="voucherDiscount > 0" class="cp-row text-success">
+                <div v-if="voucherDiscount > 0" class="cp-row text-discount">
                   <span>Phiếu giảm giá ({{ appliedVoucher?.code }}):</span>
                   <span>-{{ formatCurrency(voucherDiscount) }}</span>
                 </div>
@@ -1102,7 +1406,7 @@ const handleConfirmPlaceOrder = async () => {
             <div class="vietqr-left-col">
               <div class="vietqr-frame-box">
                 <img
-                  :src="vietQrData?.vietQrUrl || `https://img.vietqr.io/image/MB-0988888888-compact2.png?amount=${qrAmount}&addInfo=${encodeURIComponent(vietQrData?.noiDungChuyenKhoan || ('FFTSHIRT ' + qrOrderCode))}&accountName=FF%20TSHIRT%20VIETNAM`"
+                  :src="vietQrData?.vietQrUrl"
                   alt="VietQR Napas 247"
                   class="vietqr-img-tag"
                 />
@@ -1693,6 +1997,87 @@ const handleConfirmPlaceOrder = async () => {
   }
 }
 
+@media (max-width: 768px) {
+  .checkout-page-wrap {
+    padding-bottom: 78px;
+    background: #f4f5f7;
+  }
+
+  .checkout-heading-bar {
+    padding: 20px 0 18px;
+  }
+
+  .checkout-heading-bar .page-title {
+    font-size: 22px;
+  }
+
+  .checkout-heading-bar .page-sub {
+    font-size: 12px;
+    line-height: 1.5;
+  }
+
+  .checkout-body-container {
+    margin-top: 12px;
+    padding-inline: 10px;
+  }
+
+  .checkout-split-layout {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+  }
+
+  .left-form-column {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    min-width: 0;
+  }
+
+  .empty-cart-alert {
+    align-items: flex-start;
+    flex-wrap: wrap;
+    padding: 14px;
+  }
+
+  .btn-shop-now-alert {
+    width: 100%;
+    text-align: center;
+  }
+
+  .order-modal-dialog,
+  .voucher-modal-dialog,
+  .confirm-modal-dialog,
+  .voucher-change-dialog {
+    width: calc(100vw - 16px);
+    max-height: calc(100dvh - 16px);
+    border-radius: 14px;
+  }
+
+  .cmodal-body,
+  .vmodal-body,
+  .modal-summary-box {
+    padding-inline: 14px;
+  }
+
+  .citem-row {
+    display: grid;
+    grid-template-columns: 56px minmax(0, 1fr);
+    gap: 10px;
+  }
+
+  .citem-price {
+    grid-column: 2;
+    text-align: left;
+  }
+
+  .cmodal-footer,
+  .modal-action-buttons {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
+}
+
 /* ==========================================================
    MODAL STYLES: VOUCHER, CONFIRM, VIETQR, MOMO
 ========================================================== */
@@ -1712,6 +2097,94 @@ const handleConfirmPlaceOrder = async () => {
 
 .confirm-modal-dialog {
   max-width: 640px;
+}
+
+.voucher-change-dialog {
+  width: min(720px, calc(100vw - 28px));
+  max-height: 90vh;
+  overflow-y: auto;
+  background: #fff;
+  border-radius: 16px;
+  box-shadow: 0 24px 70px rgba(15, 23, 42, 0.28);
+}
+
+.voucher-warning-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  padding: 20px 22px;
+  border-bottom: 1px solid #fde7b0;
+  background: #fffbeb;
+}
+
+.voucher-warning-head h3 { margin: 0; color: #b45309; font-size: 18px; }
+.voucher-warning-head p { margin: 4px 0 0; color: #78716c; font-size: 13px; }
+.voucher-warning-content { padding: 20px 22px; }
+
+.voucher-warning-message {
+  padding: 12px 14px;
+  border: 1px solid #f5d68a;
+  border-radius: 10px;
+  background: #fffaf0;
+  color: #92400e;
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.voucher-compare-grid {
+  display: grid;
+  grid-template-columns: 1fr 34px 1fr;
+  align-items: center;
+  gap: 10px;
+  margin-top: 16px;
+}
+
+.voucher-compare-card {
+  min-height: 145px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 14px;
+  border-radius: 12px;
+  border: 1px solid #e2e8f0;
+}
+
+.voucher-compare-card.old { background: #f8fafc; color: #64748b; }
+.voucher-compare-card.new { background: #f0fdf4; border-color: #86efac; color: #166534; }
+.voucher-compare-card strong { font-size: 16px; }
+.voucher-compare-card b { margin-top: auto; font-size: 17px; }
+.compare-label { font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: .04em; }
+.voucher-change-arrow { text-align: center; font-size: 22px; color: #d97706; font-weight: 800; }
+.voucher-unavailable { color: #b91c1c; }
+
+.voucher-difference-row {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 14px;
+  padding: 11px 14px;
+  border-radius: 9px;
+  background: #f8fafc;
+  font-size: 13px;
+}
+.voucher-difference-row .positive { color: #15803d; }
+.voucher-difference-row .negative { color: #b91c1c; }
+
+.voucher-warning-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  padding: 15px 22px 20px;
+  border-top: 1px solid #f1f5f9;
+}
+.btn-voucher-warning-cancel,
+.btn-voucher-warning-apply { padding: 10px 16px; border-radius: 9px; font-weight: 750; cursor: pointer; }
+.btn-voucher-warning-cancel { background: #fff; color: #64748b; border: 1px solid #cbd5e1; }
+.btn-voucher-warning-apply { background: #b45309; color: #fff; border: 1px solid #b45309; }
+
+@media (max-width: 600px) {
+  .voucher-compare-grid { grid-template-columns: 1fr; }
+  .voucher-change-arrow { transform: rotate(90deg); }
+  .voucher-warning-actions { flex-direction: column-reverse; }
 }
 
 .vmodal-header,
@@ -2682,5 +3155,67 @@ const handleConfirmPlaceOrder = async () => {
   letter-spacing: -0.2px;
   z-index: 3;
   pointer-events: none;
+}
+
+.text-discount {
+  color: #ef4444 !important;
+  font-weight: 700;
+}
+
+/* Lớp responsive cuối cùng: đặt cuối file để không bị CSS modal/desktop cũ ghi đè. */
+@media (max-width: 768px) {
+  .checkout-page-wrap {
+    padding-bottom: 78px !important;
+    background: #f4f5f7;
+  }
+
+  .checkout-heading-bar {
+    padding: 20px 0 18px !important;
+  }
+
+  .checkout-body-container {
+    margin-top: 10px !important;
+    padding-inline: 10px !important;
+  }
+
+  .checkout-split-layout {
+    grid-template-columns: minmax(0, 1fr) !important;
+    gap: 10px !important;
+  }
+
+  .left-form-column,
+  .right-summary-column {
+    min-width: 0;
+  }
+
+  .order-modal-backdrop,
+  .vietqr-modal-backdrop,
+  .vnpay-waiting-backdrop {
+    padding: 8px !important;
+    align-items: flex-start;
+  }
+
+  .order-modal-dialog,
+  .voucher-modal-dialog,
+  .confirm-modal-dialog,
+  .voucher-change-dialog,
+  .vietqr-modal-card,
+  .vnpay-waiting-modal-card {
+    width: calc(100vw - 16px) !important;
+    max-width: none !important;
+    max-height: calc(100dvh - 16px) !important;
+    overflow-y: auto !important;
+    border-radius: 14px !important;
+  }
+
+  .vietqr-body-grid {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+
+  .modal-action-buttons,
+  .cmodal-footer {
+    display: grid !important;
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
 }
 </style>

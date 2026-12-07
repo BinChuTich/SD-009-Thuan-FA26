@@ -1233,6 +1233,9 @@ async function submitBulkSchedule() {
       if (skippedCount > 0) {
         msg += ` (Bỏ qua ${skippedCount} ngày do trùng lịch hoặc trong quá khứ)`
       }
+      msg += data.emailSent
+        ? ' Đã gửi email thông báo lịch làm cho nhân viên.'
+        : ' Nhân viên chưa có email nên không gửi được thông báo.'
       showToast(msg, 'success')
       closeBulkModal()
       await loadWeekSchedule()

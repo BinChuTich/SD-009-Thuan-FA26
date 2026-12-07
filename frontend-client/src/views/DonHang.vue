@@ -2,10 +2,14 @@
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import api from '@/api'
+import { changeOnlinePaymentMethod, continueOnlinePayment, getOnlinePaymentProvider, isPendingOnlinePayment } from '@/utils/onlinePayment.js'
+import OnlinePaymentQrModal from '@/components/OnlinePaymentQrModal.vue'
+import PaymentMethodPickerModal from '@/components/PaymentMethodPickerModal.vue'
 import { formatCurrency, formatDateTime } from '@/utils/dinhDang.js'
-import { showAppConfirm, showAppAlert } from '@/utils/thongBaoDialog.js'
+import { showAppConfirm, showAppAlert, showAppToast } from '@/utils/thongBaoDialog.js'
 import { currentClientUser, isClientLoggedIn } from '@/utils/taiKhoanKhachHang.js'
 import ModalDangNhap from '@/components/BocCuc/ModalDangNhap.vue'
+import ModalSuaThongTinDon from '@/components/DonHang/ModalSuaThongTinDon.vue'
 import { resolveProductImageUrl, NEUTRAL_PRODUCT_PLACEHOLDER } from '@/utils/luuTruGioHang.js'
 
 const router = useRouter()
@@ -16,9 +20,58 @@ const orders = ref([])
 const selectedOrder = ref(null)
 const selectedOrderItems = ref([])
 const orderLogs = ref([])
+
+const hasRefundConfirmation = (order, logs = []) => {
+  const text = [order?.ghiChu, ...logs.map(log => `${log?.hanhDong || ''} ${log?.ghiChu || ''}`)]
+    .filter(Boolean).join(' ').toLowerCase()
+  return text.includes('[hoàn tiền') || text.includes('đã hoàn tiền') || text.includes('xác nhận hoàn tiền')
+}
+
+const getClientPaymentStatus = (order, logs = []) => {
+  const paid = Number(order?.trangThaiThanhToan) === 1
+  if (Number(order?.trangThai) !== 6) return paid ? 'Đã thanh toán' : 'Chưa thanh toán'
+  if (!paid) return 'Đã hủy - Chưa thanh toán'
+  return hasRefundConfirmation(order, logs) ? 'Đã nhận hoàn tiền' : 'Đã hủy - Chưa hoàn tiền'
+}
+
+const getClientPaymentStatusClass = (order, logs = [], badge = false) => {
+  const label = getClientPaymentStatus(order, logs)
+  const positive = label === 'Đã thanh toán' || label === 'Đã nhận hoàn tiền'
+  return badge ? (positive ? 'badge-green' : 'badge-orange') : (positive ? 'text-green' : 'text-orange')
+}
+
+const getCancelledPaymentMessage = (order, logs = []) => {
+  if (Number(order?.trangThaiThanhToan) !== 1) return 'Đơn hàng chưa thanh toán đã được hủy. Bạn không phải chi trả bất kỳ khoản phí nào.'
+  if (hasRefundConfirmation(order, logs)) return 'Khoản thanh toán của đơn hàng đã được xác nhận hoàn lại cho bạn.'
+  return 'Đơn hàng đã thanh toán và đang chờ cửa hàng xử lý hoàn tiền.'
+}
 const activeTab = ref('all') // all, pending, shipping, completed, cancelled
 const searchQuery = ref('')
 const showAuthModal = ref(false)
+const showEditAddressModal = ref(false)
+
+const openEditAddressModal = () => {
+  if (!selectedOrder.value) return
+  if (selectedOrder.value.trangThai !== 1) {
+    showAppAlert('Đơn hàng đã được tiếp nhận xử lý, không thể thay đổi thông tin nữa!', 'Thông báo', 'warning')
+    return
+  }
+  if (selectedOrder.value.soLanSuaThongTin >= 1) {
+    showAppAlert('Đơn hàng này đã được thay đổi thông tin nhận hàng 1 lần trước đó!', 'Thông báo', 'warning')
+    return
+  }
+  showEditAddressModal.value = true
+}
+
+const handleOrderInfoUpdated = (updatedOrder) => {
+  if (updatedOrder && selectedOrder.value) {
+    Object.assign(selectedOrder.value, updatedOrder)
+  }
+  loadOrders()
+  if (selectedOrder.value && selectedOrder.value.maHoaDon) {
+    viewOrderDetail(selectedOrder.value)
+  }
+}
 
 const handleLoginSuccess = () => {
   showAuthModal.value = false
@@ -140,7 +193,7 @@ const toggleExpandOrder = async (orderCode) => {
 const voucherDisplayName = computed(() => {
   const o = selectedOrder.value
   if (!o) return ''
-  return o.idPhieuGiamGia?.tenPhieuGiamGia || o.maPhieuGiamGia || o.idPhieuGiamGia?.maPhieuGiamGia || ''
+  return o.maPhieuGiamGia || o.idPhieuGiamGia?.maPhieuGiamGia || ''
 })
 
 const resolveProductImg = (it) => {
@@ -171,7 +224,7 @@ const loadItemsForList = async (orderList) => {
 
 // Đã lược bỏ đánh giá
 
-// Countdown 5 phút tự động hủy cho đơn chưa thanh toán VNPAY
+// Countdown 5 phút cho đơn VNPAY, MoMo hoặc VietQR chưa thanh toán.
 const countdownSeconds = ref(0)
 
 const calculateRemainingSeconds = (order) => {
@@ -180,7 +233,7 @@ const calculateRemainingSeconds = (order) => {
   }
   const createdMs = new Date(order.ngayTao).getTime()
   if (isNaN(createdMs)) return 0
-  const expiryMs = createdMs + 5 * 60 * 1000 // 5 phút tự động hủy
+  const expiryMs = Number(order.paymentExpiresAt) || (createdMs + 5 * 60 * 1000)
   const now = Date.now()
   return Math.max(0, Math.floor((expiryMs - now) / 1000))
 }
@@ -353,10 +406,7 @@ const currentUserFullName = computed(() => {
 })
 
 const isVnPayOrderObj = (o) => {
-  if (!o) return false
-  if (o.isVnPay === true) return true
-  const pt = (o.phuongThucThanhToan || o.ghiChu || '').toUpperCase()
-  return pt.includes('VNPAY')
+  return Boolean(getOnlinePaymentProvider(o))
 }
 
 const isVnPayOrder = computed(() => isVnPayOrderObj(selectedOrder.value))
@@ -443,7 +493,7 @@ const loadOrders = async () => {
   // 3. Nếu ĐÃ ĐĂNG NHẬP: Tải và lọc riêng đơn của khách hàng này
   loading.value = true
   try {
-    const res = await api.get('/api/hoa-don')
+    const res = await api.get('/api/hoa-don/cua-toi')
     const list = Array.isArray(res.data) ? res.data : []
     list.sort((a, b) => new Date(b.ngayTao || 0) - new Date(a.ngayTao || 0))
 
@@ -516,7 +566,8 @@ const handleCancelOrder = async () => {
     try {
       await api.put(`/api/hoa-don/${selectedOrder.value.id}/trang-thai`, {
         trangThai: 6,
-        ghiChu: 'Khách hàng yêu cầu hủy đơn trên website'
+        ghiChu: 'Khách hàng yêu cầu hủy đơn trên website',
+        nguoiThucHien: 'Khách hàng online'
       })
       selectedOrder.value.trangThai = 6
       await showAppAlert('Đã hủy đơn hàng thành công!', 'Hủy đơn hàng', 'success')
@@ -529,32 +580,43 @@ const handleCancelOrder = async () => {
 }
 
 const payingVnpay = ref(false)
-const openPayModal = async () => {
-  if (!selectedOrder.value || !selectedOrder.value.maHoaDon) return
+const onlineQrPayment = ref(null)
+const showPaymentMethodPicker = ref(false)
+
+const openPayModal = () => {
+  if (selectedOrder.value?.maHoaDon) showPaymentMethodPicker.value = true
+}
+
+const handlePaymentMethodContinue = async (method) => {
+  if (!selectedOrder.value) return
   payingVnpay.value = true
   try {
-    const payAmount = Math.max(1, Math.round(Number(selectedOrder.value.tienSauGiamGia || selectedOrder.value.tongTienSauGiam || selectedOrder.value.tongTien || 0)))
-    const res = await api.post('/api/vnpay/create-payment', {
-      orderCode: selectedOrder.value.maHoaDon,
-      amount: payAmount,
-      orderInfo: `Thanh toan don hang ${selectedOrder.value.maHoaDon}`
-    })
-    if (res.data && res.data.paymentUrl) {
-      const w = 850
-      const h = 750
-      const left = (window.screen.width - w) / 2
-      const top = (window.screen.height - h) / 2
-      window.open(
-        res.data.paymentUrl,
-        'VNPayPaymentPopup',
-        `width=${w},height=${h},top=${top},left=${left},scrollbars=yes,status=no,resizable=yes`
-      )
+    const current = getOnlinePaymentProvider(selectedOrder.value) || 'COD'
+    const updated = method === current ? selectedOrder.value : await changeOnlinePaymentMethod(selectedOrder.value, method, api)
+    Object.assign(selectedOrder.value, updated)
+    countdownSeconds.value = calculateRemainingSeconds(selectedOrder.value)
+    showPaymentMethodPicker.value = false
+    await loadOrders()
+    if (method === 'COD') {
+      await showAppAlert('Đã chuyển sang thanh toán khi nhận hàng (COD).', 'Phương thức thanh toán', 'success')
+      return
     }
+    const payment = await continueOnlinePayment(updated, api, router)
+    if (payment?.qrImage) onlineQrPayment.value = payment
   } catch (e) {
-    await showAppAlert('Không thể kết nối tới cổng thanh toán VNPAY lúc này. Vui lòng thử lại sau!', 'Cổng thanh toán VNPAY', 'error')
+    await showAppAlert(e.response?.data?.message || e.message || 'Không thể tiếp tục thanh toán lúc này.', 'Thanh toán online', 'error')
   } finally {
     payingVnpay.value = false
   }
+}
+
+const handleQrPaid = async (payment) => {
+  onlineQrPayment.value = null
+  await loadOrders()
+  if (selectedOrder.value?.maHoaDon === payment.code) {
+    selectedOrder.value.trangThaiThanhToan = 1
+  }
+  await showAppAlert(`Thanh toán ${payment.provider === 'MOMO' ? 'MoMo' : 'VietQR'} thành công!`, 'Thanh toán', 'success')
 }
 
 const quickPayOrder = (o) => {
@@ -572,11 +634,7 @@ const onMessageReceived = (event) => {
     }
     if (event.data.type === 'VNPAY_PAID_SUCCESS') {
       showPendingToast.value = false
-      showSuccessToast.value = true
-      successToastMsg.value = `Thanh toán thành công cho đơn hàng #${event.data.orderCode || selectedOrder.value?.maHoaDon || ''} qua VNPAY!`
-      setTimeout(() => {
-        showSuccessToast.value = false
-      }, 5000)
+      showAppToast(`Thanh toán thành công cho đơn hàng #${event.data.orderCode || selectedOrder.value?.maHoaDon || ''} qua VNPAY!`, 'success', 5000)
     }
   }
 }
@@ -625,7 +683,7 @@ const refreshCurrentDataSilently = async () => {
         orderLogs.value = logs
       }
     } else if (currentClientUser.value) {
-      const res = await api.get('/api/hoa-don')
+      const res = await api.get('/api/hoa-don/cua-toi')
       const list = Array.isArray(res.data) ? res.data : []
       list.sort((a, b) => new Date(b.ngayTao || 0) - new Date(a.ngayTao || 0))
 
@@ -670,19 +728,12 @@ onMounted(() => {
   const codToast = sessionStorage.getItem('order_cod_success_toast')
   if (codToast) {
     sessionStorage.removeItem('order_cod_success_toast')
-    showSuccessToast.value = true
-    successToastMsg.value = codToast
-    setTimeout(() => {
-      showSuccessToast.value = false
-    }, 6000)
+    showAppToast(codToast, 'success', 6000)
   }
 
   if (sessionStorage.getItem('vnpay_pending_toast') === 'true') {
     sessionStorage.removeItem('vnpay_pending_toast')
-    showPendingToast.value = true
-    setTimeout(() => {
-      showPendingToast.value = false
-    }, 6000)
+    showAppToast('Giao dịch chưa hoàn tất! Đơn hàng được lưu ở trạng thái Chờ thanh toán.', 'warning', 6000)
   }
 
   window.addEventListener('message', onMessageReceived)
@@ -892,8 +943,8 @@ onUnmounted(() => {
                     <span class="pay-icon">💳</span>
                     <span class="pay-text">{{ o.phuongThucThanhToan || (isVnPayOrderObj(o) ? 'VNPAY' : 'COD') }}</span>
                     <span class="pipe-sep">•</span>
-                    <span class="pay-status-pill" :class="o.trangThai === 6 ? 'text-green' : (o.trangThaiThanhToan === 1 ? 'text-green' : 'text-orange')">
-                      {{ o.trangThai === 6 ? 'Đã hoàn tiền' : (o.trangThaiThanhToan === 1 ? 'Đã thanh toán' : 'Chưa thanh toán') }}
+                    <span class="pay-status-pill" :class="getClientPaymentStatusClass(o)">
+                      {{ getClientPaymentStatus(o) }}
                     </span>
                   </div>
 
@@ -905,11 +956,11 @@ onUnmounted(() => {
 
                     <div class="foot-btn-group">
                       <button
-                        v-if="isVnPayOrderObj(o) && o.trangThaiThanhToan !== 1 && o.trangThai === 1"
+                        v-if="isPendingOnlinePayment(o)"
                         class="btn-quick-pay"
                         @click.stop="quickPayOrder(o)"
                       >
-                        💳 Thanh toán ngay
+                        💳 Tiếp tục thanh toán
                       </button>
 
                       <button
@@ -1053,7 +1104,7 @@ onUnmounted(() => {
                     <span class="step-name">{{ step.name }}</span>
                     <span class="step-sub">{{ step.time }}</span>
                   </div>
-                </template>
+</template>
               </div>
             </div>
 
@@ -1138,7 +1189,7 @@ onUnmounted(() => {
               <span class="c-icon">🚫</span>
               <div>
                 <strong>Đơn hàng đã được Hủy trên hệ thống</strong>
-                <p>{{ isVnPayOrder ? 'Số tiền thanh toán qua VNPAY đã được xác nhận hoàn lại trả quý khách.' : 'Đơn hàng chưa giao và bạn không phải chi trả bất kỳ khoản phí nào.' }}</p>
+                <p>{{ getCancelledPaymentMessage(selectedOrder, orderLogs) }}</p>
               </div>
             </div>
 
@@ -1195,9 +1246,9 @@ onUnmounted(() => {
                   <span class="v-label">Tình trạng thanh toán</span>
                   <span
                     class="v-val bold"
-                    :class="selectedOrder.trangThai === 6 ? 'text-green' : (selectedOrder.trangThaiThanhToan === 1 ? 'text-green' : 'text-orange')"
+                    :class="getClientPaymentStatusClass(selectedOrder, orderLogs)"
                   >
-                    {{ selectedOrder.trangThai === 6 ? 'Đã nhận hoàn tiền' : (selectedOrder.trangThaiThanhToan === 1 ? 'Đã thanh toán' : 'Chưa thanh toán') }}
+                    {{ getClientPaymentStatus(selectedOrder, orderLogs) }}
                   </span>
                 </div>
               </div>
@@ -1206,14 +1257,10 @@ onUnmounted(() => {
               <div class="video-summary-col-right">
                 <div class="v-sum-row">
                   <span>Tổng tiền hàng</span>
-                  <span>{{ formatCurrency(getOrderOriginalSubtotal(selectedOrder)) }}</span>
-                </div>
-                <div v-if="getOrderCampaignDiscount(selectedOrder) > 0" class="v-sum-row text-green">
-                  <span>Giảm giá theo đợt</span>
-                  <span>- {{ formatCurrency(getOrderCampaignDiscount(selectedOrder)) }}</span>
+                  <span>{{ formatCurrency(getOrderSubtotal(selectedOrder)) }}</span>
                 </div>
                 <div v-if="getOrderDiscount(selectedOrder) > 0" class="v-sum-row text-green">
-                  <span>Voucher [{{ selectedOrder.maPhieuGiamGia || selectedOrder.idPhieuGiamGia?.maPhieuGiamGia || 'VOUCHER' }}]{{ selectedOrder.idPhieuGiamGia?.tenPhieuGiamGia ? ` (${selectedOrder.idPhieuGiamGia.tenPhieuGiamGia})` : '' }}</span>
+                  <span>Voucher [{{ selectedOrder.maPhieuGiamGia || selectedOrder.idPhieuGiamGia?.maPhieuGiamGia || 'VOUCHER' }}]</span>
                   <span>- {{ formatCurrency(getOrderDiscount(selectedOrder)) }}</span>
                 </div>
                 <div class="v-sum-row">
@@ -1238,7 +1285,7 @@ onUnmounted(() => {
 
 
 
-            <!-- Cảnh báo đếm ngược thanh toán VNPAY (nếu chưa thanh toán) -->
+            <!-- Cảnh báo đếm ngược thanh toán online (nếu chưa thanh toán) -->
             <div
               v-if="isVnPayOrder && selectedOrder.trangThaiThanhToan !== 1 && selectedOrder.trangThai === 1 && countdownSeconds > 0"
               class="timer-warning-box"
@@ -1249,7 +1296,22 @@ onUnmounted(() => {
                 <p>Vui lòng thanh toán trực tuyến ngay để đơn hàng không bị hệ thống tự động hủy!</p>
               </div>
               <button class="btn-pay-now" @click="openPayModal">
-                💳 Thanh toán ngay
+                💳 Tiếp tục thanh toán
+              </button>
+            </div>
+
+            <div
+              v-if="!isVnPayOrder && selectedOrder.trangThaiThanhToan !== 1 && selectedOrder.trangThai === 1"
+              class="timer-warning-box"
+            >
+              <div class="timer-icon cod-payment-icon" aria-hidden="true">💵</div>
+              <div class="timer-info-content">
+                <strong>Đang chọn thanh toán khi nhận hàng (COD)</strong>
+                <p>Bạn có thể đổi sang thanh toán online khi đơn vẫn đang chờ xác nhận.</p>
+              </div>
+              <button class="btn-pay-now btn-switch-payment" @click="openPayModal">
+                <span>Đổi phương thức thanh toán</span>
+                <span class="btn-arrow" aria-hidden="true">→</span>
               </button>
             </div>
 
@@ -1257,7 +1319,7 @@ onUnmounted(() => {
             <div class="order-double-panels-grid">
               <!-- BẢNG 1: THÔNG TIN NHẬN HÀNG & PHƯƠNG THỨC THANH TOÁN -->
               <div class="panel-box-item">
-                <div class="panel-box-header">
+                <div class="panel-box-header panel-box-header-flex">
                   <div class="panel-title-with-icon">
                     <span class="panel-icon-wrap pin-icon-bg">
                       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
@@ -1267,6 +1329,22 @@ onUnmounted(() => {
                     </span>
                     <h4 class="panel-box-title">Thông tin nhận hàng</h4>
                   </div>
+                  <button
+                    type="button"
+                    class="btn-edit-inline-chip"
+                    v-if="selectedOrder.trangThai === 1 && (!selectedOrder.soLanSuaThongTin || selectedOrder.soLanSuaThongTin < 1)"
+                    @click="openEditAddressModal"
+                    title="Thay đổi thông tin nhận hàng (Chỉ được sửa 1 lần)"
+                  >
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path>
+                      <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path>
+                    </svg>
+                    <span>Thay đổi</span>
+                  </button>
+                  <span v-else-if="selectedOrder.soLanSuaThongTin >= 1" class="badge-edited-chip">
+                    ✓ Đã sửa (1/1)
+                  </span>
                 </div>
                 <div class="panel-box-content">
                   <div class="panel-field-row">
@@ -1290,9 +1368,9 @@ onUnmounted(() => {
                     <span class="field-label">Trạng thái:</span>
                     <span
                       class="field-badge-status"
-                      :class="selectedOrder.trangThai === 6 ? 'badge-green' : (selectedOrder.trangThaiThanhToan === 1 ? 'badge-green' : 'badge-orange')"
+                      :class="getClientPaymentStatusClass(selectedOrder, orderLogs, true)"
                     >
-                      {{ selectedOrder.trangThai === 6 ? 'Đã nhận hoàn tiền' : (selectedOrder.trangThaiThanhToan === 1 ? 'Đã thanh toán' : 'Chưa thanh toán') }}
+                      {{ getClientPaymentStatus(selectedOrder, orderLogs) }}
                     </span>
                   </div>
                 </div>
@@ -1320,11 +1398,7 @@ onUnmounted(() => {
                 <div class="panel-box-content">
                   <div class="calc-field-row">
                     <span class="calc-label">Tổng tiền hàng</span>
-                    <span class="calc-val">{{ formatCurrency(getOrderOriginalSubtotal(selectedOrder)) }}</span>
-                  </div>
-                  <div v-if="getOrderCampaignDiscount(selectedOrder) > 0" class="calc-field-row summary-discount-row">
-                    <span class="calc-label">Đợt giảm giá</span>
-                    <span class="calc-val text-discount">-{{ formatCurrency(getOrderCampaignDiscount(selectedOrder)) }}</span>
+                    <span class="calc-val">{{ formatCurrency(getOrderSubtotal(selectedOrder)) }}</span>
                   </div>
 
                   <!-- Dòng Giảm giá -->
@@ -1408,12 +1482,6 @@ onUnmounted(() => {
                         {{ formatCurrency(getItemOriginalPrice(it) * it.soLuong) }}
                       </span>
                     </div>
-                    <div class="unit-price-sub" v-if="it.soLuong > 1 || hasItemDiscount(it)">
-                      <span>{{ formatCurrency(it.donGia || ((it.giaDuocTinh || it.thanhTien || 0) / it.soLuong)) }}/cái</span>
-                      <span v-if="hasItemDiscount(it)" class="unit-origin-strike">
-                        ({{ formatCurrency(getItemOriginalPrice(it)) }}/cái)
-                      </span>
-                    </div>
                   </div>
                 </div>
               </div>
@@ -1432,6 +1500,21 @@ onUnmounted(() => {
               </div>
 
               <div class="bottom-actions-right">
+                <!-- Nút Sửa Thông Tin Nhận Hàng -->
+                <button
+                  type="button"
+                  class="btn-edit-order-info"
+                  v-if="selectedOrder.trangThai === 1 && (!selectedOrder.soLanSuaThongTin || selectedOrder.soLanSuaThongTin < 1)"
+                  @click="openEditAddressModal"
+                  title="Thay đổi thông tin nhận hàng (Chỉ được sửa 1 lần duy nhất)"
+                >
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path>
+                    <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path>
+                  </svg>
+                  <span>Sửa thông tin nhận đơn</span>
+                </button>
+
                 <!-- Nút Hủy Đơn Hàng (Đẩy xuống dưới theo yêu cầu - Ảnh 1) -->
                 <button
                   type="button"
@@ -1469,6 +1552,21 @@ onUnmounted(() => {
     <ModalDangNhap
       v-model="showAuthModal"
       @login-success="handleLoginSuccess"
+    />
+
+    <!-- Modal Sửa thông tin nhận hàng (Chỉ được sửa 1 lần duy nhất) -->
+    <ModalSuaThongTinDon
+      v-model="showEditAddressModal"
+      :order="selectedOrder"
+      @updated="handleOrderInfoUpdated"
+    />
+    <OnlinePaymentQrModal :payment="onlineQrPayment" @close="onlineQrPayment = null" @paid="handleQrPaid" />
+    <PaymentMethodPickerModal
+      :open="showPaymentMethodPicker"
+      :current-method="getOnlinePaymentProvider(selectedOrder) || 'COD'"
+      :loading="payingVnpay"
+      @close="showPaymentMethodPicker = false"
+      @continue="handlePaymentMethodContinue"
     />
   </template>
 
@@ -2667,6 +2765,74 @@ onUnmounted(() => {
   box-shadow: 0 1px 3px rgba(220, 38, 38, 0.06);
 }
 
+.btn-edit-order-info {
+  height: 42px;
+  padding: 0 18px;
+  border-radius: 10px;
+  font-size: 13.5px;
+  font-weight: 600;
+  background: #eff6ff;
+  border: 1.5px solid #bfdbfe;
+  color: #2563eb;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+  box-shadow: 0 1px 3px rgba(37, 99, 235, 0.08);
+}
+
+.btn-edit-order-info:hover {
+  background: #dbeafe;
+  border-color: #3b82f6;
+  color: #1d4ed8;
+  transform: translateY(-1px);
+  box-shadow: 0 4px 12px rgba(37, 99, 235, 0.18);
+}
+
+.btn-edit-order-info:active {
+  transform: scale(0.97);
+}
+
+.shipping-item-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 2px;
+}
+
+.btn-edit-inline-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  color: #2563eb;
+  border-radius: 6px;
+  padding: 2px 8px;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+
+.btn-edit-inline-chip:hover {
+  background: #dbeafe;
+  border-color: #3b82f6;
+  color: #1d4ed8;
+}
+
+.badge-edited-chip {
+  background: #f1f5f9;
+  border: 1px solid #cbd5e1;
+  color: #64748b;
+  border-radius: 6px;
+  padding: 2px 7px;
+  font-size: 11px;
+  font-weight: 600;
+}
+
 .btn-cancel-order:hover {
   background: #fef2f2;
   border-color: #ef4444;
@@ -3334,5 +3500,254 @@ onUnmounted(() => {
   color: #94a3b8;
   text-decoration: line-through;
   margin-left: 4px;
+}
+
+/* Responsive cuối file để không bị các khối CSS cũ ghi đè. */
+@media (max-width: 768px) {
+  .orders-page-container {
+    padding-inline: 10px;
+  }
+
+  .order-double-panels-grid {
+    grid-template-columns: minmax(0, 1fr) !important;
+    gap: 14px;
+  }
+
+  .panel-box-item {
+    width: 100%;
+    min-width: 0;
+    padding: 16px;
+  }
+
+  .panel-box-header,
+  .panel-box-header-flex {
+    align-items: flex-start;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+
+  .panel-title-with-icon {
+    min-width: 0;
+  }
+
+  .panel-box-title {
+    font-size: 14px;
+    line-height: 1.35;
+  }
+
+  .panel-field-row,
+  .calc-field-row {
+    display: grid;
+    grid-template-columns: minmax(92px, 0.8fr) minmax(0, 1.2fr);
+    align-items: start;
+    gap: 12px;
+  }
+
+  .field-label,
+  .calc-label {
+    white-space: normal;
+  }
+
+  .field-value,
+  .calc-val {
+    max-width: none;
+    min-width: 0;
+    text-align: right;
+    overflow-wrap: break-word;
+    word-break: normal;
+  }
+
+  .discount-label-with-code {
+    align-items: flex-start;
+    flex-wrap: wrap;
+  }
+
+  .inline-voucher-pill {
+    max-width: 100%;
+    overflow-wrap: anywhere;
+  }
+
+  .total-calc-row {
+    grid-template-columns: minmax(90px, auto) minmax(0, 1fr);
+    align-items: center;
+  }
+
+  .total-label-caps {
+    font-size: 13px;
+    letter-spacing: 0.2px;
+  }
+
+  .total-price-blue {
+    font-size: clamp(18px, 6vw, 22px);
+    white-space: nowrap;
+    text-align: right;
+  }
+
+  .shipping-info-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .order-stepper-box {
+    padding: 16px !important;
+  }
+
+  .stepper-track {
+    overflow: visible;
+  }
+
+  .step-point {
+    display: grid !important;
+    grid-template-columns: 44px minmax(0, 1fr) !important;
+    width: 100% !important;
+    column-gap: 12px !important;
+    row-gap: 2px !important;
+    align-items: center !important;
+  }
+
+  .step-icon {
+    grid-row: 1 / span 2;
+    margin: 0 !important;
+  }
+
+  .step-name,
+  .step-sub {
+    min-width: 0;
+    width: auto;
+    text-align: left;
+    white-space: normal;
+    overflow-wrap: normal;
+    word-break: normal;
+  }
+
+  .info-section-box,
+  .shipping-provider-box {
+    min-width: 0;
+    padding: 16px;
+  }
+}
+
+@media (max-width: 390px) {
+  .panel-box-item,
+  .info-section-box,
+  .shipping-provider-box {
+    padding: 14px 12px;
+  }
+
+  .panel-field-row,
+  .calc-field-row {
+    grid-template-columns: minmax(82px, 0.75fr) minmax(0, 1.25fr);
+    gap: 8px;
+    font-size: 12.5px;
+  }
+}
+
+/* Khối tiếp tục/đổi phương thức thanh toán */
+.timer-warning-box {
+  display: grid;
+  grid-template-columns: auto minmax(220px, 1fr) auto;
+  align-items: center;
+  gap: 14px;
+  margin: 18px 0 22px;
+  padding: 16px 18px;
+  color: #92400e;
+  background: linear-gradient(135deg, #fffbeb 0%, #fff7ed 100%);
+  border: 1px solid #fcd34d;
+  border-radius: 14px;
+  box-shadow: 0 8px 22px rgba(146, 64, 14, 0.08);
+}
+
+.timer-icon {
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  font-size: 21px;
+  background: #ffffff;
+  border: 1px solid #fde68a;
+  border-radius: 50%;
+}
+
+.timer-info-content strong { display: block; font-size: 14px; color: #78350f; }
+.timer-info-content p { margin: 4px 0 0; font-size: 12.5px; color: #a16207; }
+.countdown-val { color: #dc2626; font-size: 17px; font-weight: 800; }
+
+.payment-method-switcher {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.payment-method-switcher select {
+  min-width: 205px;
+  height: 40px;
+  padding: 0 34px 0 12px;
+  color: #334155;
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  border-radius: 9px;
+  font: inherit;
+  font-size: 13px;
+  outline: none;
+}
+
+.payment-method-switcher select:focus { border-color: #2563eb; box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12); }
+
+.btn-pay-now {
+  min-height: 40px;
+  padding: 0 16px;
+  color: #ffffff;
+  background: #1d4ed8;
+  border: 0;
+  border-radius: 9px;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  box-shadow: 0 5px 12px rgba(29, 78, 216, 0.18);
+}
+
+.btn-pay-now:hover { background: #1e40af; }
+.btn-pay-now:disabled { opacity: 0.5; cursor: not-allowed; box-shadow: none; }
+
+.btn-switch-payment {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-width: 230px;
+  min-height: 42px;
+  padding: 0 18px;
+  background: linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 11px;
+  box-shadow: 0 7px 16px rgba(37, 99, 235, 0.2);
+  transition: transform 0.18s ease, box-shadow 0.18s ease, background 0.18s ease;
+}
+
+.btn-switch-payment:hover {
+  background: linear-gradient(135deg, #1d4ed8 0%, #1e40af 100%);
+  box-shadow: 0 9px 20px rgba(37, 99, 235, 0.28);
+  transform: translateY(-1px);
+}
+
+.btn-switch-payment:active { transform: translateY(0); }
+.btn-switch-payment .btn-arrow { font-size: 17px; line-height: 1; transition: transform 0.18s ease; }
+.btn-switch-payment:hover .btn-arrow { transform: translateX(3px); }
+.cod-payment-icon { background: #fff7ed; }
+
+@media (max-width: 900px) {
+  .timer-warning-box { grid-template-columns: auto 1fr; }
+  .timer-warning-box > .btn-pay-now,
+  .payment-method-switcher { grid-column: 1 / -1; }
+  .payment-method-switcher { flex-wrap: wrap; }
+  .payment-method-switcher select { flex: 1 1 210px; }
+}
+
+@media (max-width: 520px) {
+  .timer-warning-box { padding: 14px; }
+  .payment-method-switcher { display: grid; grid-template-columns: 1fr; width: 100%; }
+  .payment-method-switcher select,
+  .payment-method-switcher .btn-pay-now,
+  .timer-warning-box > .btn-pay-now { width: 100%; }
 }
 </style>

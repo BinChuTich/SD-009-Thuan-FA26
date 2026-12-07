@@ -11,8 +11,12 @@ defineProps({
   }
 })
 
-const goToCategory = (categoryName) => {
-  router.push({ path: '/cua-hang', query: { danhmuc: categoryName } })
+const openShowcaseItem = (item) => {
+  if (item.productId) {
+    router.push(`/san-pham/${item.productId}`)
+    return
+  }
+  router.push({ path: '/cua-hang', query: { danhmuc: item.name } })
 }
 </script>
 
@@ -20,8 +24,8 @@ const goToCategory = (categoryName) => {
   <section id="danh-muc-hot" class="categories-section">
     <div class="container-cat">
       <div class="section-title-wrapper text-center">
-        <span class="badge-sub-title">BỘ SƯU TẬP THEO PHONG CÁCH</span>
-        <h2 class="script-title">Danh Mục Sản Phẩm</h2>
+        <span class="badge-sub-title">CẬP NHẬT TỪ SẢN PHẨM THỰC TẾ</span>
+        <h2 class="script-title">Sản Phẩm Đáng Chú Ý</h2>
       </div>
 
       <div class="categories-grid">
@@ -29,7 +33,7 @@ const goToCategory = (categoryName) => {
           v-for="cat in categories"
           :key="cat.id"
           class="category-card"
-          @click="goToCategory(cat.name)"
+          @click="openShowcaseItem(cat)"
         >
           <div class="cat-img-box">
             <img
@@ -218,8 +222,20 @@ const goToCategory = (categoryName) => {
 }
 
 @media (max-width: 600px) {
+  .categories-section { padding-top: 36px; padding-bottom: 40px; }
+  .container-categories { padding-left: 12px; padding-right: 12px; }
   .categories-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
   }
+  .category-card { border-radius: 10px; }
+  .cat-img-box { padding-top: 86%; }
+  .cat-img-box img { padding: 8px; }
+  .cat-tag { top: 7px; left: 7px; padding: 3px 6px; font-size: 9px; }
+  .cat-content { padding: 10px; }
+  .cat-name { font-size: 13px; margin-bottom: 4px; }
+  .cat-desc { display: none; }
+  .cat-action { padding-top: 7px; }
+  .cat-count { font-size: 10.5px; }
 }
 </style>

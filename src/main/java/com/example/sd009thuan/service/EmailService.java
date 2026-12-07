@@ -29,6 +29,9 @@ public class EmailService {
     @org.springframework.beans.factory.annotation.Value("${spring.mail.username:thuanminh2908200334.1@gmail.com}")
     private String senderEmail;
 
+    @org.springframework.beans.factory.annotation.Value("${app.client-base-url:http://localhost:5174}")
+    private String clientBaseUrl;
+
     private static final DateTimeFormatter DATE_FORMATTER = DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm")
             .withZone(ZoneId.of("Asia/Ho_Chi_Minh"));
 
@@ -451,6 +454,113 @@ public class EmailService {
 
     public record AccountEmailDto(String email, String name, String code, String account, String password) {}
 
+    /**
+     * Gửi email thông báo lịch làm việc vừa được phân (phân ca hàng loạt) tới nhân viên.
+     */
+    @Async
+    public void sendShiftAssignmentEmail(String toEmail, String employeeName, String employeeCode,
+                                         String tenCa, String maCa, java.time.LocalTime gioBatDau, java.time.LocalTime gioKetThuc,
+                                         java.util.List<java.time.LocalDate> dates, String ghiChu) {
+        if (toEmail == null || toEmail.isBlank() || dates == null || dates.isEmpty()) {
+            return;
+        }
+        java.util.List<java.time.LocalDate> sorted = dates.stream().sorted().toList();
+        DateTimeFormatter dayFmt = DateTimeFormatter.ofPattern("dd/MM/yyyy");
+        DateTimeFormatter timeFmt = DateTimeFormatter.ofPattern("HH:mm");
+        String[] thu = {"Thứ Hai", "Thứ Ba", "Thứ Tư", "Thứ Năm", "Thứ Sáu", "Thứ Bảy", "Chủ Nhật"};
+        String khungGio = (gioBatDau != null ? timeFmt.format(gioBatDau) : "--:--") + " - "
+                + (gioKetThuc != null ? timeFmt.format(gioKetThuc) : "--:--");
+        String caLabel = escapeHtml(tenCa) + (maCa != null && !maCa.isBlank() ? " (" + escapeHtml(maCa) + ")" : "");
+
+        StringBuilder rows = new StringBuilder();
+        int stt = 1;
+        for (java.time.LocalDate d : sorted) {
+            rows.append("""
+                <tr>
+                    <td style="padding: 8px 10px; border-bottom: 1px solid #f0eae1; text-align: center;">%d</td>
+                    <td style="padding: 8px 10px; border-bottom: 1px solid #f0eae1;">%s</td>
+                    <td style="padding: 8px 10px; border-bottom: 1px solid #f0eae1; font-weight: 600;">%s</td>
+                    <td style="padding: 8px 10px; border-bottom: 1px solid #f0eae1;">%s</td>
+                    <td style="padding: 8px 10px; border-bottom: 1px solid #f0eae1; text-align: center; color: #7b5943; font-weight: 600;">%s</td>
+                </tr>
+            """.formatted(stt++, thu[d.getDayOfWeek().getValue() - 1], dayFmt.format(d), caLabel, khungGio));
+        }
+
+        String ghiChuHtml = (ghiChu != null && !ghiChu.isBlank())
+                ? "<div style=\"margin-top: 14px; font-size: 13px; color: #555555;\"><b style=\"color: #4a3427;\">Ghi chú:</b> " + escapeHtml(ghiChu.trim()) + "</div>"
+                : "";
+
+        String range = sorted.size() == 1
+                ? dayFmt.format(sorted.get(0))
+                : dayFmt.format(sorted.get(0)) + " - " + dayFmt.format(sorted.get(sorted.size() - 1));
+
+        if (mailSender == null) {
+            log.info("==> [EmailService Mock] Thông báo phân ca '{}' ({} ngày) cho nhân viên {} tới {}", tenCa, sorted.size(), employeeCode, toEmail);
+            return;
+        }
+
+        try {
+            MimeMessage message = mailSender.createMimeMessage();
+            MimeMessageHelper helper = new MimeMessageHelper(message, true, "UTF-8");
+            helper.setFrom(senderEmail, "FF T-Shirt");
+            helper.setTo(toEmail.trim());
+            helper.setSubject("[FF T-Shirt] Thông báo lịch làm việc - " + tenCa + " (" + range + ")");
+
+            String html = """
+                <!DOCTYPE html>
+                <html>
+                <head><meta http-equiv="Content-Type" content="text/html; charset=UTF-8" /></head>
+                <body style="margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;">
+                <div style="max-width: 620px; margin: 20px auto; background-color: #ffffff; border: 1px solid #e8e4de; border-radius: 16px; padding: 32px 28px; color: #333333; line-height: 1.6;">
+                    <h2 style="margin: 0 0 12px 0; text-align: center; color: #4a3427; font-size: 20px; font-weight: 700;">Thông báo lịch làm việc</h2>
+                    <p style="margin: 0 0 20px 0; font-size: 14px; color: #555555;">
+                        Xin chào <b>%s</b>%s,<br/>
+                        Bạn vừa được phân công <b>%d</b> ca làm việc. Chi tiết như sau:
+                    </p>
+                    <div style="background-color: #faf7f2; border: 1px solid #f0eae1; border-left: 4px solid #8c6d58; border-radius: 8px; padding: 14px 18px; margin-bottom: 18px; font-size: 14px;">
+                        <div><b style="color: #4a3427;">Ca làm việc:</b> %s</div>
+                        <div><b style="color: #4a3427;">Giờ vào ca:</b> <span style="color: #b91c1c; font-weight: 700;">%s</span></div>
+                        <div><b style="color: #4a3427;">Thời gian:</b> %s</div>
+                    </div>
+                    <table style="width: 100%%; border-collapse: collapse; font-size: 13px;">
+                        <thead>
+                            <tr style="background-color: #f1ebe5; color: #4a3427;">
+                                <th style="padding: 8px 10px; text-align: center;">STT</th>
+                                <th style="padding: 8px 10px; text-align: left;">Thứ</th>
+                                <th style="padding: 8px 10px; text-align: left;">Ngày</th>
+                                <th style="padding: 8px 10px; text-align: left;">Ca</th>
+                                <th style="padding: 8px 10px; text-align: center;">Khung giờ</th>
+                            </tr>
+                        </thead>
+                        <tbody>%s</tbody>
+                    </table>
+                    %s
+                    <p style="margin: 22px 0 0 0; font-size: 13px; color: #666666;">
+                        Vui lòng có mặt đúng giờ. Nếu có thắc mắc hoặc cần đổi ca, hãy liên hệ quản lý cửa hàng.
+                    </p>
+                    <p style="margin: 14px 0 0 0; font-size: 13px; color: #4a3427;">Trân trọng,<br/>Ban quản lý FF T-Shirt</p>
+                </div>
+                </body>
+                </html>
+            """.formatted(
+                    escapeHtml(employeeName != null && !employeeName.isBlank() ? employeeName : "bạn"),
+                    employeeCode != null && !employeeCode.isBlank() ? " (" + escapeHtml(employeeCode) + ")" : "",
+                    sorted.size(),
+                    caLabel,
+                    khungGio,
+                    range,
+                    rows.toString(),
+                    ghiChuHtml
+            );
+
+            helper.setText(html, true);
+            mailSender.send(message);
+            log.info("==> [EmailService] Đã gửi email thông báo phân ca ({} ngày) THÀNH CÔNG tới: {}", sorted.size(), toEmail);
+        } catch (Exception e) {
+            log.error("==> [EmailService Lỗi] Không thể gửi email thông báo phân ca tới {}: {}", toEmail, e.getMessage());
+        }
+    }
+
     @Async
     public void sendBulkAccountInfoEmailsAsync(java.util.List<AccountEmailDto> emailsToSend) {
         if (emailsToSend == null || emailsToSend.isEmpty()) {
@@ -506,8 +616,17 @@ public class EmailService {
 
     @Async
     public void sendOrderConfirmationEmail(HoaDon hoaDon, java.util.List<ChiTietHoaDon> items, String recipientEmail) {
+        sendOrderStatusEmail(hoaDon, items, recipientEmail, true);
+    }
+
+    @Async
+    public void sendOrderPlacedEmail(HoaDon hoaDon, java.util.List<ChiTietHoaDon> items, String recipientEmail) {
+        sendOrderStatusEmail(hoaDon, items, recipientEmail, false);
+    }
+
+    private void sendOrderStatusEmail(HoaDon hoaDon, java.util.List<ChiTietHoaDon> items, String recipientEmail, boolean confirmed) {
         if (recipientEmail == null || recipientEmail.trim().isEmpty() || !recipientEmail.contains("@")) {
-            log.info("==> [EmailService] Bỏ qua gửi email xác nhận: Địa chỉ email người nhận không hợp lệ ('{}')", recipientEmail);
+            log.info("==> [EmailService] Bỏ qua gửi email đơn hàng: Địa chỉ email người nhận không hợp lệ ('{}')", recipientEmail);
             return;
         }
         if (hoaDon == null) {
@@ -516,7 +635,7 @@ public class EmailService {
 
         try {
             if (mailSender == null) {
-                log.info("==> [EmailService Mock] Đã gửi email xác nhận đơn hàng {} tới {}", hoaDon.getMaHoaDon(), recipientEmail);
+                log.info("==> [EmailService Mock] Đã gửi email {} đơn hàng {} tới {}", confirmed ? "xác nhận" : "cảm ơn đặt", hoaDon.getMaHoaDon(), recipientEmail);
                 return;
             }
 
@@ -525,54 +644,12 @@ public class EmailService {
 
             helper.setFrom(senderEmail, "FF T-Shirt");
             helper.setTo(recipientEmail.trim());
-            helper.setSubject("[FF T-Shirt] Xác nhận đơn hàng thành công #" + (hoaDon.getMaHoaDon() != null ? hoaDon.getMaHoaDon() : ""));
+            helper.setSubject(confirmed
+                    ? "[FF T-Shirt] Đơn hàng đã được xác nhận #" + (hoaDon.getMaHoaDon() != null ? hoaDon.getMaHoaDon() : "")
+                    : "[FF T-Shirt] Cảm ơn bạn đã đặt hàng #" + (hoaDon.getMaHoaDon() != null ? hoaDon.getMaHoaDon() : ""));
 
             // Build item rows HTML
-            StringBuilder itemsHtml = new StringBuilder();
-            if (items != null && !items.isEmpty()) {
-                int idx = 1;
-                for (ChiTietHoaDon item : items) {
-                    String productName = "Sản phẩm";
-                    String variantInfo = "";
-                    String productCode = item.getMaHoaDonChiTiet() != null ? item.getMaHoaDonChiTiet() : "";
-                    if (item.getIdChiTietSanPham() != null) {
-                        var ctsp = item.getIdChiTietSanPham();
-                        if (ctsp.getIdSanPham() != null && ctsp.getIdSanPham().getTenSanPham() != null) {
-                            productName = ctsp.getIdSanPham().getTenSanPham();
-                        }
-                        if (ctsp.getMaChiTietSanPham() != null) {
-                            productCode = ctsp.getMaChiTietSanPham();
-                        }
-                        String color = (ctsp.getIdMauSac() != null && ctsp.getIdMauSac().getTenMauSac() != null) ? ctsp.getIdMauSac().getTenMauSac() : "";
-                        String size = (ctsp.getIdKichCo() != null && ctsp.getIdKichCo().getTenKichCo() != null) ? ctsp.getIdKichCo().getTenKichCo() : "";
-                        if (!color.isEmpty() || !size.isEmpty()) {
-                            variantInfo = (color.isEmpty() ? "" : color) + (!color.isEmpty() && !size.isEmpty() ? " / " : "") + (!size.isEmpty() ? ("Size " + size) : "");
-                        }
-                    }
-
-                    int qty = item.getSoLuong() != null ? item.getSoLuong() : 1;
-                    BigDecimal price = item.getDonGia() != null ? item.getDonGia() : BigDecimal.ZERO;
-                    BigDecimal total = item.getThanhTien() != null ? item.getThanhTien() : price.multiply(BigDecimal.valueOf(qty));
-
-                    itemsHtml.append("<tr style=\"border-bottom: 1px solid #ebd9c8;\">")
-                            .append("<td style=\"padding: 10px 8px; text-align: center; color: #777; font-size: 13px;\">").append(idx++).append("</td>")
-                            .append("<td style=\"padding: 10px 8px;\">")
-                            .append("<div style=\"font-weight: 600; color: #333; font-size: 13.5px;\">").append(escapeHtml(productName)).append("</div>");
-                    if (!variantInfo.isEmpty()) {
-                        itemsHtml.append("<div style=\"font-size: 12px; color: #8c6d58; margin-top: 2px;\">Phân loại: ").append(escapeHtml(variantInfo)).append("</div>");
-                    }
-                    if (!productCode.isEmpty()) {
-                        itemsHtml.append("<div style=\"font-size: 11px; color: #999; margin-top: 1px;\">Mã: ").append(escapeHtml(productCode)).append("</div>");
-                    }
-                    itemsHtml.append("</td>")
-                            .append("<td style=\"padding: 10px 8px; text-align: center; font-weight: 600; color: #333; font-size: 13.5px;\">").append(qty).append("</td>")
-                            .append("<td style=\"padding: 10px 8px; text-align: right; color: #555; font-size: 13px;\">").append(formatMoney(price)).append("</td>")
-                            .append("<td style=\"padding: 10px 8px; text-align: right; font-weight: 700; color: #b91c1c; font-size: 13.5px;\">").append(formatMoney(total)).append("</td>")
-                            .append("</tr>");
-                }
-            } else {
-                itemsHtml.append("<tr><td colspan=\"5\" style=\"padding: 16px; text-align: center; color: #888;\">Không có chi tiết sản phẩm.</td></tr>");
-            }
+            String itemsHtml = buildOrderItemsHtml(items);
 
             BigDecimal subtotal = hoaDon.getTongTien() != null ? hoaDon.getTongTien() : BigDecimal.ZERO;
             BigDecimal shipping = hoaDon.getPhiVanChuyen() != null ? hoaDon.getPhiVanChuyen() : BigDecimal.ZERO;
@@ -600,7 +677,17 @@ public class EmailService {
                     : "---";
 
             String maDon = hoaDon.getMaHoaDon() != null ? hoaDon.getMaHoaDon() : "";
+            String orderUrl = clientBaseUrl.replaceAll("/+$", "") + "/tra-cuu?code="
+                    + java.net.URLEncoder.encode(maDon, java.nio.charset.StandardCharsets.UTF_8);
             String orderDate = formatTime(hoaDon.getNgayTao());
+            String bannerBackground = confirmed ? "#ecfdf5" : "#eff6ff";
+            String bannerBorder = confirmed ? "#a7f3d0" : "#bfdbfe";
+            String bannerTitleColor = confirmed ? "#065f46" : "#1d4ed8";
+            String bannerTextColor = confirmed ? "#047857" : "#1e40af";
+            String bannerTitle = confirmed ? "Đơn hàng đã được xác nhận thành công!" : "Cảm ơn bạn đã đặt hàng tại FF T-Shirt!";
+            String bannerSubtitle = confirmed
+                    ? "Chúng tôi đang chuẩn bị đơn hàng để giao đến bạn sớm nhất."
+                    : "Đơn hàng của bạn đã được tiếp nhận và đang chờ nhân viên xác nhận.";
 
             String template = """
                 <!DOCTYPE html>
@@ -622,12 +709,12 @@ public class EmailService {
                     <div style="padding: 32px 30px;">
                         
                         <!-- Confirmation Banner -->
-                        <div style="background-color: #ecfdf5; border: 1px solid #a7f3d0; border-radius: 10px; padding: 16px 20px; margin-bottom: 24px; text-align: center;">
-                            <div style="font-size: 18px; font-weight: 700; color: #065f46; margin-bottom: 4px;">
-                                Đơn hàng đã được xác nhận thành công!
+                        <div style="background-color: {{bannerBackground}}; border: 1px solid {{bannerBorder}}; border-radius: 10px; padding: 16px 20px; margin-bottom: 24px; text-align: center;">
+                            <div style="font-size: 18px; font-weight: 700; color: {{bannerTitleColor}}; margin-bottom: 4px;">
+                                {{bannerTitle}}
                             </div>
-                            <div style="font-size: 13.5px; color: #047857;">
-                                Cảm ơn bạn đã mua sắm tại <b>FF T-Shirt</b>. Chúng tôi đang chuẩn bị đơn hàng để giao đến bạn sớm nhất.
+                            <div style="font-size: 13.5px; color: {{bannerTextColor}};">
+                                {{bannerSubtitle}}
                             </div>
                         </div>
 
@@ -701,7 +788,7 @@ public class EmailService {
 
                         <!-- Button CTA -->
                         <div style="text-align: center; margin-bottom: 10px;">
-                            <a href="http://localhost:5174/tra-cuu?code={{maDon}}" style="display: inline-block; background-color: #7b5943; color: #ffffff; text-decoration: none; font-size: 14.5px; font-weight: 600; padding: 12px 36px; border-radius: 24px; box-shadow: 0 2px 8px rgba(123,89,67,0.3);">
+                            <a href="{{orderUrl}}" style="display: inline-block; background-color: #7b5943; color: #ffffff; text-decoration: none; font-size: 14.5px; font-weight: 600; padding: 12px 36px; border-radius: 24px; box-shadow: 0 2px 8px rgba(123,89,67,0.3);">
                                 Xem chi tiết đơn hàng
                             </a>
                         </div>
@@ -718,13 +805,20 @@ public class EmailService {
             """;
 
             String html = template
+                    .replace("{{bannerBackground}}", bannerBackground)
+                    .replace("{{bannerBorder}}", bannerBorder)
+                    .replace("{{bannerTitleColor}}", bannerTitleColor)
+                    .replace("{{bannerTextColor}}", bannerTextColor)
+                    .replace("{{bannerTitle}}", bannerTitle)
+                    .replace("{{bannerSubtitle}}", bannerSubtitle)
                     .replace("{{customerName}}", customerName)
                     .replace("{{maDon}}", maDon)
+                    .replace("{{orderUrl}}", escapeHtml(orderUrl))
                     .replace("{{orderDate}}", orderDate)
                     .replace("{{paymentStatusText}}", paymentStatusText)
                     .replace("{{phone}}", phone)
                     .replace("{{deliveryAddress}}", deliveryAddress)
-                    .replace("{{itemsHtml}}", itemsHtml.toString())
+                    .replace("{{itemsHtml}}", itemsHtml)
                     .replace("{{subtotal}}", formatMoney(subtotal))
                     .replace("{{shipping}}", formatMoney(shipping))
                     .replace("{{voucherRowHtml}}", voucherRowHtml)
@@ -737,6 +831,284 @@ public class EmailService {
         } catch (Exception e) {
             log.error("==> [EmailService Lỗi] Không thể gửi email xác nhận đơn hàng tới {}: {}", recipientEmail, e.getMessage());
             e.printStackTrace();
+        }
+    }
+
+    public boolean sendUnpaidOrderReminderEmail(HoaDon hoaDon, java.util.List<ChiTietHoaDon> items, String recipientEmail) {
+        if (hoaDon == null || recipientEmail == null || !recipientEmail.contains("@")) return false;
+        String code = hoaDon.getMaHoaDon() != null ? hoaDon.getMaHoaDon() : "";
+        String customerName = hoaDon.getTenKhachHangHienThi() != null ? hoaDon.getTenKhachHangHienThi() : "Quý khách";
+        String method = hoaDon.getPhuongThucThanhToan();
+        BigDecimal subtotal = hoaDon.getTongTien() != null ? hoaDon.getTongTien() : BigDecimal.ZERO;
+        BigDecimal shipping = hoaDon.getPhiVanChuyen() != null ? hoaDon.getPhiVanChuyen() : BigDecimal.ZERO;
+        BigDecimal discount = hoaDon.getTongTienGiamGia() != null ? hoaDon.getTongTienGiamGia() : BigDecimal.ZERO;
+        BigDecimal amount = hoaDon.getTienSauGiamGia() != null ? hoaDon.getTienSauGiamGia() : subtotal.add(shipping).subtract(discount);
+        String phone = hoaDon.getSoDienThoaiHienThi() != null ? hoaDon.getSoDienThoaiHienThi() : "---";
+        String address = hoaDon.getDiaChiNhanHang() != null && !hoaDon.getDiaChiNhanHang().isBlank()
+                ? hoaDon.getDiaChiNhanHang() : "Chưa cập nhật";
+        String itemRows = buildOrderItemsHtml(items);
+        String discountRow = discount.compareTo(BigDecimal.ZERO) > 0
+                ? "<div style=\"display:flex;justify-content:space-between;margin-bottom:7px;color:#16a34a\"><span>Giảm giá:</span><strong>-" + formatMoney(discount) + "</strong></div>"
+                : "";
+        // Giữ nguyên origin đã cấu hình. localStorage/cookie đăng nhập bị tách theo origin,
+        // nên tự đổi localhost thành IP LAN sẽ làm cùng trình duyệt trông như chưa đăng nhập.
+        String orderUrl = clientBaseUrl.replaceAll("/+$", "") + "/tra-cuu?code="
+                + java.net.URLEncoder.encode(code, java.nio.charset.StandardCharsets.UTF_8);
+        if (mailSender == null) {
+            log.info("==> [EmailService Mock] Nhắc thanh toán đơn {} tới {}: {}", code, recipientEmail, orderUrl);
+            return true;
+        }
+        try {
+            MimeMessage message = mailSender.createMimeMessage();
+            MimeMessageHelper helper = new MimeMessageHelper(message, true, "UTF-8");
+            helper.setFrom(senderEmail, "FF T-Shirt");
+            helper.setTo(recipientEmail.trim());
+            String reminderId = java.util.UUID.randomUUID().toString();
+            String sentAt = formatTime(Instant.now());
+            // Tiêu đề và mã tham chiếu riêng giúp Gmail không gom nhiều email nhắc
+            // vào cùng một chuỗi rồi chèn nút "..." để rút gọn nội dung lặp lại.
+            helper.setSubject("[FF T-Shirt] Nhắc thanh toán đơn " + code + " - " + sentAt);
+            message.setHeader("X-Entity-Ref-ID", reminderId);
+            String html = """
+                <!doctype html><html><body style="margin:0;background:#f4f6f8;font-family:Arial,sans-serif;color:#333">
+                <div style="max-width:650px;margin:24px auto;background:#fff;border:1px solid #e8e4de;border-radius:16px;overflow:hidden;box-shadow:0 4px 18px rgba(0,0,0,.06)">
+                  <div style="padding:26px 30px;text-align:center;color:#fff;background:linear-gradient(135deg,#4a3427,#7b5943)"><h1 style="margin:0;font-size:23px;letter-spacing:1px">FF T-SHIRT STORE</h1><p style="margin:5px 0 0;font-size:13px">Thời trang áo phông cao cấp • Hotline: 0988.888.888</p></div>
+                  <div style="padding:30px">
+                    <div style="padding:15px 18px;margin-bottom:22px;text-align:center;background:#fff7ed;border:1px solid #fed7aa;border-radius:10px"><strong style="display:block;color:#c2410c;font-size:18px">Đơn hàng đang chờ thanh toán</strong><span style="color:#9a3412;font-size:13px">Vui lòng hoàn tất thanh toán để cửa hàng tiếp tục xử lý đơn.</span></div>
+                    <p>Xin chào <strong>%s</strong>,</p>
+                    <div style="padding:17px 19px;margin:18px 0 23px;background:#faf7f2;border:1px solid #f0eae1;border-radius:10px;line-height:1.8">
+                      <div>Mã đơn hàng: <strong>%s</strong></div><div>Thời gian đặt: <strong>%s</strong></div>
+                      <div>Trạng thái thanh toán: <strong style="color:#d97706">Chưa thanh toán (%s)</strong></div>
+                      <div>Số điện thoại: <strong>%s</strong></div><div>Địa chỉ nhận hàng: <strong>%s</strong></div>
+                    </div>
+                    <h3 style="margin:0 0 12px;color:#4a3427;font-size:15px">Chi tiết sản phẩm đã đặt:</h3>
+                    <table style="width:100%%;border-collapse:collapse;margin-bottom:23px;border:1px solid #ebd9c8"><thead><tr style="background:#f7f2ea;color:#4a3427;font-size:13px"><th style="padding:10px 8px">#</th><th style="padding:10px 8px;text-align:left">Sản phẩm</th><th style="padding:10px 8px">SL</th><th style="padding:10px 8px;text-align:right">Đơn giá</th><th style="padding:10px 8px;text-align:right">Thành tiền</th></tr></thead><tbody>%s</tbody></table>
+                    <div style="padding:17px 19px;background:#faf7f2;border:1px solid #f0eae1;border-radius:10px;font-size:13.5px">
+                      <div style="display:flex;justify-content:space-between;margin-bottom:7px"><span>Tiền hàng:</span><strong>%s</strong></div>
+                      <div style="display:flex;justify-content:space-between;margin-bottom:7px"><span>Phí vận chuyển:</span><strong>%s</strong></div>%s
+                      <div style="border-top:1px dashed #d5cbc1;margin:10px 0"></div><div style="display:flex;justify-content:space-between;font-size:16px"><strong>Tổng thanh toán:</strong><strong style="color:#b91c1c;font-size:18px">%s</strong></div>
+                    </div>
+                    <div style="text-align:center;margin:26px 0 12px"><a href="%s" style="display:inline-block;padding:13px 30px;background:#7b5943;color:#fff;text-decoration:none;border-radius:24px;font-weight:700">Mở đơn hàng &amp; tiếp tục thanh toán</a></div>
+                    <p style="text-align:center;font-size:12.5px;color:#777">Nếu bạn đã thanh toán, vui lòng bỏ qua email này hoặc liên hệ cửa hàng để được kiểm tra.</p>
+                    <p style="text-align:center;font-size:11px;color:#a1a1aa;margin-top:14px">Email được gửi lúc %s • Mã nhắc: %s</p>
+                  </div>
+                </div></body></html>
+                """.formatted(
+                    escapeHtml(customerName), escapeHtml(code), formatTime(hoaDon.getNgayTao()), escapeHtml(method),
+                    escapeHtml(phone), escapeHtml(address), itemRows, formatMoney(subtotal), formatMoney(shipping),
+                    discountRow, formatMoney(amount), orderUrl, sentAt, reminderId.substring(0, 8).toUpperCase()
+                );
+            helper.setText(html, true);
+            mailSender.send(message);
+            return true;
+        } catch (Exception e) {
+            log.error("Không thể gửi email nhắc thanh toán đơn {} tới {}: {}", code, recipientEmail, e.getMessage());
+            return false;
+        }
+    }
+
+    private String buildOrderItemsHtml(java.util.List<ChiTietHoaDon> items) {
+        StringBuilder itemsHtml = new StringBuilder();
+        if (items != null && !items.isEmpty()) {
+            int idx = 1;
+            for (ChiTietHoaDon item : items) {
+                String productName = "Sản phẩm";
+                String variantInfo = "";
+                String productCode = item.getMaHoaDonChiTiet() != null ? item.getMaHoaDonChiTiet() : "";
+                if (item.getIdChiTietSanPham() != null) {
+                    var ctsp = item.getIdChiTietSanPham();
+                    if (ctsp.getIdSanPham() != null && ctsp.getIdSanPham().getTenSanPham() != null) {
+                        productName = ctsp.getIdSanPham().getTenSanPham();
+                    }
+                    if (ctsp.getMaChiTietSanPham() != null) {
+                        productCode = ctsp.getMaChiTietSanPham();
+                    }
+                    String color = (ctsp.getIdMauSac() != null && ctsp.getIdMauSac().getTenMauSac() != null) ? ctsp.getIdMauSac().getTenMauSac() : "";
+                    String size = (ctsp.getIdKichCo() != null && ctsp.getIdKichCo().getTenKichCo() != null) ? ctsp.getIdKichCo().getTenKichCo() : "";
+                    if (!color.isEmpty() || !size.isEmpty()) {
+                        variantInfo = (color.isEmpty() ? "" : color) + (!color.isEmpty() && !size.isEmpty() ? " / " : "") + (!size.isEmpty() ? ("Size " + size) : "");
+                    }
+                }
+
+                int qty = item.getSoLuong() != null ? item.getSoLuong() : 1;
+                BigDecimal price = item.getDonGia() != null ? item.getDonGia() : BigDecimal.ZERO;
+                BigDecimal total = item.getThanhTien() != null ? item.getThanhTien() : price.multiply(BigDecimal.valueOf(qty));
+
+                itemsHtml.append("<tr style=\"border-bottom: 1px solid #ebd9c8;\">")
+                        .append("<td style=\"padding: 10px 8px; text-align: center; color: #777; font-size: 13px;\">").append(idx++).append("</td>")
+                        .append("<td style=\"padding: 10px 8px;\">")
+                        .append("<div style=\"font-weight: 600; color: #333; font-size: 13.5px;\">").append(escapeHtml(productName)).append("</div>");
+                if (!variantInfo.isEmpty()) {
+                    itemsHtml.append("<div style=\"font-size: 12px; color: #8c6d58; margin-top: 2px;\">Phân loại: ").append(escapeHtml(variantInfo)).append("</div>");
+                }
+                if (!productCode.isEmpty()) {
+                    itemsHtml.append("<div style=\"font-size: 11px; color: #999; margin-top: 1px;\">Mã: ").append(escapeHtml(productCode)).append("</div>");
+                }
+                itemsHtml.append("</td>")
+                        .append("<td style=\"padding: 10px 8px; text-align: center; font-weight: 600; color: #333; font-size: 13.5px;\">").append(qty).append("</td>")
+                        .append("<td style=\"padding: 10px 8px; text-align: right; color: #555; font-size: 13px;\">").append(formatMoney(price)).append("</td>")
+                        .append("<td style=\"padding: 10px 8px; text-align: right; font-weight: 700; color: #b91c1c; font-size: 13.5px;\">").append(formatMoney(total)).append("</td>")
+                        .append("</tr>");
+            }
+        } else {
+            itemsHtml.append("<tr><td colspan=\"5\" style=\"padding: 16px; text-align: center; color: #888;\">Không có chi tiết sản phẩm.</td></tr>");
+        }
+        return itemsHtml.toString();
+    }
+
+    /**
+     * Gửi email thông báo hủy đơn hàng online đã thanh toán và hoàn tiền do sản phẩm trong kho không đủ.
+     */
+    @Async
+    public void sendOrderOutOfStockRefundEmail(HoaDon hoaDon, java.util.List<ChiTietHoaDon> items, String recipientEmail, String refundReason) {
+        if (recipientEmail == null || recipientEmail.trim().isEmpty() || !recipientEmail.contains("@")) {
+            log.info("==> [EmailService] Bỏ qua gửi email hoàn tiền: Địa chỉ email người nhận không hợp lệ ('{}')", recipientEmail);
+            return;
+        }
+        if (hoaDon == null) {
+            return;
+        }
+
+        try {
+            if (mailSender == null) {
+                log.info("==> [EmailService Mock] Đã gửi email thông báo hoàn tiền đơn hàng {} tới {}", hoaDon.getMaHoaDon(), recipientEmail);
+                return;
+            }
+
+            MimeMessage message = mailSender.createMimeMessage();
+            MimeMessageHelper helper = new MimeMessageHelper(message, true, "UTF-8");
+
+            String maDon = hoaDon.getMaHoaDon() != null ? hoaDon.getMaHoaDon() : "";
+            String orderUrl = clientBaseUrl.replaceAll("/+$", "") + "/tra-cuu?code="
+                    + java.net.URLEncoder.encode(maDon, java.nio.charset.StandardCharsets.UTF_8);
+            helper.setFrom(senderEmail, "FF T-Shirt");
+            helper.setTo(recipientEmail.trim());
+            helper.setSubject("[FF T-Shirt] Thông báo hủy đơn hàng & Hoàn tiền #" + maDon);
+
+            String itemsHtml = buildOrderItemsHtml(items);
+            BigDecimal subtotal = hoaDon.getTongTien() != null ? hoaDon.getTongTien() : BigDecimal.ZERO;
+            BigDecimal shipping = hoaDon.getPhiVanChuyen() != null ? hoaDon.getPhiVanChuyen() : BigDecimal.ZERO;
+            BigDecimal discount = hoaDon.getTongTienGiamGia() != null ? hoaDon.getTongTienGiamGia() : BigDecimal.ZERO;
+            BigDecimal refundTotal = hoaDon.getTienSauGiamGia() != null ? hoaDon.getTienSauGiamGia() : subtotal.add(shipping).subtract(discount);
+            if (refundTotal.compareTo(BigDecimal.ZERO) < 0) refundTotal = BigDecimal.ZERO;
+
+            String customerName = escapeHtml(hoaDon.getTenKhachHangHienThi() != null ? hoaDon.getTenKhachHangHienThi() : "Quý khách");
+            String phone = escapeHtml((hoaDon.getSoDienThoaiKhachHang() != null && !hoaDon.getSoDienThoaiKhachHang().isBlank()) ? hoaDon.getSoDienThoaiKhachHang() : "---");
+            String orderDate = escapeHtml(formatTime(hoaDon.getNgayTao()));
+            String safeReason = escapeHtml((refundReason != null && !refundReason.isBlank()) ? refundReason.trim() : "Sản phẩm trong kho hiện đã hết hàng.");
+            boolean refundAfterCancellation = refundReason != null && refundReason.toLowerCase().contains("đơn hàng online đã hủy");
+            String refundHeading = refundAfterCancellation
+                    ? "Xác nhận hoàn tiền đơn hàng"
+                    : "Thông báo hủy đơn hàng &amp; Hoàn tiền";
+            String refundMessage = refundAfterCancellation
+                    ? "Đơn hàng đã được hủy theo yêu cầu. Bộ phận CSKH đã ghi nhận hoàn lại số tiền quý khách thanh toán qua chuyển khoản."
+                    : "Rất xin lỗi quý khách! Sản phẩm trong đơn hàng hiện không còn đủ số lượng trong kho để xuất giao. Bộ phận CSKH sẽ hoàn lại toàn bộ số tiền quý khách đã thanh toán.";
+
+            String template = """
+                <!DOCTYPE html>
+                <html>
+                <head>
+                    <meta http-equiv="Content-Type" content="text/html; charset=UTF-8" />
+                    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+                </head>
+                <body style="margin: 0; padding: 0; background-color: #f4f6f8; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;">
+                <div style="max-width: 620px; margin: 24px auto; background-color: #ffffff; border: 1px solid #e8e4de; border-radius: 16px; overflow: hidden; box-shadow: 0 4px 18px rgba(0,0,0,0.06); color: #333333; line-height: 1.6;">
+                    <div style="background: linear-gradient(135deg, #4a3427 0%, #7b5943 100%); padding: 28px 32px; text-align: center; color: #ffffff;">
+                        <h1 style="margin: 0; font-size: 24px; font-weight: 800; letter-spacing: 1.5px; text-transform: uppercase;">FF T-SHIRT STORE</h1>
+                        <p style="margin: 6px 0 0; font-size: 13.5px; opacity: 0.9;">Thời trang áo phông cao cấp • Hotline: 0988.888.888</p>
+                    </div>
+
+                    <div style="padding: 32px 30px;">
+                        <div style="background-color: #fff7ed; border: 1px solid #fdba74; border-radius: 10px; padding: 16px 20px; margin-bottom: 24px; text-align: center;">
+                            <div style="font-size: 18px; font-weight: 700; color: #9a3412; margin-bottom: 4px;">
+                                {{refundHeading}}
+                            </div>
+                            <div style="font-size: 13.5px; color: #c2410c;">
+                                {{refundMessage}}
+                            </div>
+                        </div>
+
+                        <p style="margin: 0 0 16px; font-size: 14.5px; color: #333;">
+                            Xin chào <b>{{customerName}}</b>,
+                        </p>
+
+                        <div style="background-color: #faf7f2; border: 1px solid #f0eae1; border-radius: 10px; padding: 18px 20px; margin-bottom: 24px;">
+                            <div style="display: flex; justify-content: space-between; margin-bottom: 8px; font-size: 13.5px;">
+                                <span style="color: #666;">Mã đơn hàng:</span>
+                                <span style="font-weight: 700; color: #4a3427; font-family: monospace; font-size: 14px;">{{maDon}}</span>
+                            </div>
+                            <div style="display: flex; justify-content: space-between; margin-bottom: 8px; font-size: 13.5px;">
+                                <span style="color: #666;">Thời gian đặt:</span>
+                                <span style="font-weight: 600; color: #333;">{{orderDate}}</span>
+                            </div>
+                            <div style="display: flex; justify-content: space-between; margin-bottom: 8px; font-size: 13.5px;">
+                                <span style="color: #666;">Số điện thoại:</span>
+                                <span style="font-weight: 600; color: #333;">{{phone}}</span>
+                            </div>
+                            <div style="display: flex; justify-content: space-between; margin-bottom: 8px; font-size: 13.5px;">
+                                <span style="color: #666;">Số tiền hoàn lại:</span>
+                                <span style="font-weight: 800; color: #b91c1c; font-size: 15px;">{{refundTotal}}</span>
+                            </div>
+                            <div style="display: flex; justify-content: space-between; font-size: 13.5px;">
+                                <span style="color: #666; flex-shrink: 0; margin-right: 12px;">Lý do:</span>
+                                <span style="font-weight: 600; color: #9a3412; text-align: right;">{{safeReason}}</span>
+                            </div>
+                        </div>
+
+                        <div style="margin-bottom: 24px;">
+                            <div style="font-weight: 700; font-size: 15px; color: #4a3427; margin-bottom: 12px;">
+                                Chi tiết sản phẩm trong đơn hàng:
+                            </div>
+                            <table style="width: 100%; border-collapse: collapse; border: 1px solid #ebd9c8; border-radius: 8px; overflow: hidden;">
+                                <thead>
+                                    <tr style="background-color: #f7f2ea; border-bottom: 2px solid #ebd9c8; font-size: 13px; color: #4a3427;">
+                                        <th style="padding: 10px 8px; text-align: center; width: 35px;">#</th>
+                                        <th style="padding: 10px 8px; text-align: left;">Sản phẩm</th>
+                                        <th style="padding: 10px 8px; text-align: center; width: 50px;">SL</th>
+                                        <th style="padding: 10px 8px; text-align: right; width: 85px;">Đơn giá</th>
+                                        <th style="padding: 10px 8px; text-align: right; width: 95px;">Thành tiền</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    {{itemsHtml}}
+                                </tbody>
+                            </table>
+                        </div>
+
+                        <div style="text-align: center; margin-bottom: 10px;">
+                            <a href="{{orderUrl}}" style="display: inline-block; background-color: #7b5943; color: #ffffff; text-decoration: none; font-size: 14.5px; font-weight: 600; padding: 12px 36px; border-radius: 24px; box-shadow: 0 2px 8px rgba(123,89,67,0.3);">
+                                Kiểm tra trạng thái đơn hàng
+                            </a>
+                        </div>
+                    </div>
+
+                    <div style="background-color: #f7f5ef; border-top: 1px solid #e8e4de; padding: 20px 30px; text-align: center; font-size: 12.5px; color: #777;">
+                        <p style="margin: 0 0 6px;">Nếu cần hỗ trợ nhanh về hoàn tiền, vui lòng liên hệ Hotline: <b>0988.888.888</b>.</p>
+                        <p style="margin: 0; color: #999;">&copy; 2026 FF T-Shirt Store. All rights reserved.</p>
+                    </div>
+                </div>
+                </body>
+                </html>
+            """;
+
+            String html = template
+                    .replace("{{customerName}}", customerName)
+                    .replace("{{maDon}}", escapeHtml(maDon))
+                    .replace("{{orderUrl}}", escapeHtml(orderUrl))
+                    .replace("{{orderDate}}", orderDate)
+                    .replace("{{phone}}", phone)
+                    .replace("{{refundTotal}}", escapeHtml(formatMoney(refundTotal)))
+                    .replace("{{refundHeading}}", refundHeading)
+                    .replace("{{refundMessage}}", refundMessage)
+                    .replace("{{safeReason}}", safeReason)
+                    .replace("{{itemsHtml}}", itemsHtml);
+
+            helper.setText(html, true);
+            log.info("==> [EmailService] Đang gửi email thông báo hoàn tiền đơn hàng {} tới {}", maDon, recipientEmail);
+            mailSender.send(message);
+            log.info("==> [EmailService] Đã gửi email thông báo hoàn tiền đơn hàng {} THÀNH CÔNG tới {}", maDon, recipientEmail);
+        } catch (Exception e) {
+            log.error("==> [EmailService Lỗi] Không thể gửi email thông báo hoàn tiền tới {}: {}", recipientEmail, e.getMessage());
         }
     }
 

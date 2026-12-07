@@ -1,13 +1,12 @@
 import axios from 'axios'
-import { isInViewMode } from '@/utils/auth.js'
+import { isInViewMode, getCurrentUser, logout } from '@/utils/auth.js'
 
-const hostname = typeof window !== 'undefined' ? window.location.hostname : 'localhost'
-const backendOrigin = (hostname === '127.0.0.1' || hostname === 'localhost')
-  ? `http://${hostname}:8080`
-  : `http://${hostname}:8080`
+const configuredBackend = String(import.meta.env.VITE_API_BASE_URL || '').trim().replace(/\/$/, '')
+const backendOrigin = configuredBackend || ''
 
 const api = axios.create({
-  baseURL: backendOrigin
+  baseURL: backendOrigin,
+  timeout: 20000
 })
 
 // Tự động đính kèm thông tin tài khoản người dùng đang đăng nhập vào request headers
@@ -19,6 +18,7 @@ api.interceptors.request.use((config) => {
     const isWhitelisted = url.includes('/api/nhan-vien/login') ||
                           url.includes('/api/nhan-vien/logout') ||
                           url.includes('/api/nhan-vien/forgot-password') ||
+                          url.includes('/api/payment/demo/confirm') ||
                           url.includes('/api/lich-su-ca/mo-ca') ||
                           url.includes('/api/lich-su-ca/dong-ca') ||
                           url.includes('/api/lich-su-ca/ca-hien-tai') ||
@@ -36,19 +36,35 @@ api.interceptors.request.use((config) => {
     }
   }
 
+  // Gửi token đăng nhập (backend tự lấy id và vai trò từ token, không tin header client tự khai)
   try {
     const raw = localStorage.getItem('ff_current_user')
     if (raw) {
       const user = JSON.parse(raw)
-      if (user && user.id != null) {
-        config.headers['X-Current-User-Id'] = String(user.id)
-      }
-      if (user && user.tenTaiKhoan) {
-        config.headers['X-Current-User-Account'] = user.tenTaiKhoan
+      if (user && user.token) {
+        config.headers['Authorization'] = `Bearer ${user.token}`
       }
     }
   } catch (e) {}
   return config
 })
+
+// Token hết hạn / không hợp lệ (401): đăng xuất và đưa về trang đăng nhập.
+// Không đủ quyền (403): giữ nguyên trang, để màn hình hiển thị message từ backend.
+api.interceptors.response.use(
+  (response) => response,
+  (error) => {
+    const status = error?.response?.status
+    const url = error?.config?.url || ''
+    if (status === 401 && !url.includes('/api/nhan-vien/login') && getCurrentUser()) {
+      logout()
+      if (typeof window !== 'undefined' && !window.location.pathname.startsWith('/login')) {
+        const redirect = encodeURIComponent(window.location.pathname + window.location.search)
+        window.location.href = `/login?redirect=${redirect}`
+      }
+    }
+    return Promise.reject(error)
+  }
+)
 
 export default api

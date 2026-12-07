@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, onMounted, watch } from 'vue'
+import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import api from '@/api'
 import { CATEGORIES_CATALOG, getMergedProducts, attachSalesCountToProducts } from '@/utils/danhMucSanPham.js'
@@ -75,7 +75,9 @@ const loadProducts = async () => {
         params: {
           page: 0,
           size: 200,
-          trangThai: 1
+          trangThai: 1,
+          conHang: true,
+          _ts: Date.now()
         }
       })
       content = res.data?.content || (Array.isArray(res.data) ? res.data : [])
@@ -111,8 +113,8 @@ const loadProducts = async () => {
     // Tải thông tin biến thể để hỗ trợ lọc chính xác theo Kích cỡ & Màu sắc
     let allVariants = []
     try {
-      const resVar = await api.get('/api/chi-tiet-san-pham', {
-        params: { page: 0, size: 2000 }
+      const resVar = await api.get('/api/chi-tiet-san-pham/filter', {
+        params: { page: 0, size: 2000, _ts: Date.now() }
       })
       allVariants = resVar.data?.content || (Array.isArray(resVar.data) ? resVar.data : [])
     } catch (e) {
@@ -123,7 +125,7 @@ const loadProducts = async () => {
       // Fallback: Tải biến thể theo từng sản phẩm
       const variantPromises = mergedList.map(async (prod) => {
         try {
-          const res = await api.get(`/api/chi-tiet-san-pham/by-san-pham/${prod.id}`)
+          const res = await api.get(`/api/chi-tiet-san-pham/by-san-pham/${prod.id}`, { params: { _ts: Date.now() } })
           return { prodId: prod.id, variants: Array.isArray(res.data) ? res.data : [] }
         } catch {
           return { prodId: prod.id, variants: prod.variants || [] }
@@ -160,6 +162,27 @@ const loadProducts = async () => {
       prod.colorNames = vars.map(v => (v.tenMauSac || v.mauSac?.tenMauSac || v.tenMau || '').trim().toLowerCase()).filter(Boolean)
       prod.sizeIds = vars.map(v => v.idKichCo || v.kichCo?.id || v.kichCoId).filter(Boolean)
       prod.sizeNames = vars.map(v => (v.tenKichCo || v.kichCo?.tenKichCo || v.tenSize || '').trim().toLowerCase()).filter(Boolean)
+
+      // Card cửa hàng lấy ảnh trực tiếp từ biến thể hiện tại, không giữ ảnh sản phẩm/màu cũ.
+      const activeVars = vars.filter(v => Number(v.trangThai ?? 1) === 1)
+      if (vars.length > 0) {
+        prod.tongSoLuong = activeVars.reduce((sum, v) => sum + Number(v.soLuongTon ?? v.soLuong ?? 0), 0)
+      }
+      const representativeVariant = activeVars.find(v => (v.soLuongTon || v.soLuong || 0) > 0 && v.anhDaiDien)
+        || activeVars.find(v => v.anhDaiDien)
+        || vars.find(v => v.anhDaiDien)
+      prod.variantImage = representativeVariant?.anhDaiDien || ''
+
+      const colorImageMap = {}
+      const productColors = []
+      activeVars.forEach(v => {
+        const colorName = (v.tenMauSac || v.mauSac?.tenMauSac || v.tenMau || '').trim()
+        if (!colorName) return
+        if (!productColors.includes(colorName)) productColors.push(colorName)
+        if (v.anhDaiDien && !colorImageMap[colorName]) colorImageMap[colorName] = v.anhDaiDien
+      })
+      prod.colorImageMap = colorImageMap
+      prod.colors = productColors
     })
 
     // Tự động thu thập mọi màu sắc từ biến thể sản phẩm để bổ sung vào combobox (colors.value)
@@ -220,7 +243,7 @@ const loadProducts = async () => {
       await attachSalesCountToProducts(mergedList)
     } catch (e) {}
 
-    products.value = mergedList
+    products.value = mergedList.filter(p => Number(p.tongSoLuong ?? p.soLuongTon ?? 0) > 0)
   } catch (err) {
     console.error('Lỗi tải sản phẩm:', err)
   } finally {
@@ -366,24 +389,30 @@ watch(() => route.query, (q) => {
   currentPage.value = 1
 }, { immediate: true })
 
+let lastCatalogRefreshAt = 0
+const refreshCatalogAfterAdminUpdate = () => {
+  if (document.visibilityState !== 'visible') return
+  const now = Date.now()
+  if (now - lastCatalogRefreshAt < 1000) return
+  lastCatalogRefreshAt = now
+  loadProducts()
+}
+
 onMounted(async () => {
   await loadAttributes()
   await loadProducts()
+  window.addEventListener('focus', refreshCatalogAfterAdminUpdate)
+  document.addEventListener('visibilitychange', refreshCatalogAfterAdminUpdate)
+})
+
+onUnmounted(() => {
+  window.removeEventListener('focus', refreshCatalogAfterAdminUpdate)
+  document.removeEventListener('visibilitychange', refreshCatalogAfterAdminUpdate)
 })
 </script>
 
 <template>
   <div class="shop-page-wrap">
-    <!-- 1. TIÊU ĐỀ BỘ SƯU TẬP -->
-    <div class="shop-header-intro">
-      <div class="container-client text-center">
-        <h1 class="shop-title-main">Bộ Sưu Tập Áo Phông</h1>
-        <p class="shop-quote-sub">
-          "Mang trong mình vẻ đẹp hiện đại, tinh khôi và phong độ. Từng đường kim mũi chỉ là sự chắt chiu tinh hoa của thời trang Việt."
-        </p>
-      </div>
-    </div>
-
     <div class="container-client shop-body-container">
       <!-- Nút mở bộ lọc trên Mobile -->
       <div class="mobile-filter-bar">
@@ -485,13 +514,6 @@ onMounted(async () => {
   font-family: 'Be Vietnam Pro', -apple-system, sans-serif;
 }
 
-.shop-header-intro {
-  background: linear-gradient(135deg, #0f172a 0%, #1e293b 50%, #2b394a 100%);
-  color: #ffffff;
-  padding: 45px 0 40px;
-  border-bottom: 2px solid #ecd8af;
-}
-
 .container-client {
   max-width: 1440px;
   margin: 0 auto;
@@ -511,27 +533,8 @@ onMounted(async () => {
   }
 }
 
-.text-center {
-  text-align: center;
-}
-
-.shop-title-main {
-  font-size: 32px;
-  font-weight: 800;
-  margin: 0 0 10px;
-  letter-spacing: -0.5px;
-}
-
-.shop-quote-sub {
-  color: #cbd5e1;
-  font-size: 15px;
-  max-width: 700px;
-  margin: 0 auto;
-  line-height: 1.6;
-}
-
 .shop-body-container {
-  margin-top: 30px;
+  margin-top: 26px;
 }
 
 .mobile-filter-bar {
@@ -556,8 +559,8 @@ onMounted(async () => {
 
 .shop-main-layout {
   display: grid;
-  grid-template-columns: 280px 1fr;
-  gap: 30px;
+  grid-template-columns: 260px minmax(0, 1fr);
+  gap: clamp(20px, 2vw, 30px);
   align-items: start;
 }
 
@@ -567,8 +570,8 @@ onMounted(async () => {
 
 .products-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
-  gap: 22px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: clamp(14px, 1.5vw, 22px);
 }
 
 /* Loading & Empty */
@@ -648,24 +651,96 @@ onMounted(async () => {
   cursor: not-allowed;
 }
 
-@media (max-width: 992px) {
-  .shop-main-layout {
-    grid-template-columns: 1fr;
-  }
-  .mobile-filter-bar {
-    display: block;
-  }
+@media (max-width: 1280px) {
   .products-grid {
-    grid-template-columns: repeat(2, 1fr);
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }
 
-@media (max-width: 580px) {
-  .products-grid {
+@media (max-width: 992px) {
+  .shop-header-intro {
+    padding: 34px 0 30px;
+  }
+
+  .shop-body-container {
+    margin-top: 20px;
+  }
+
+  .shop-main-layout {
     grid-template-columns: 1fr;
   }
+
+  .mobile-filter-bar {
+    display: block;
+  }
+
+  .products-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 720px) {
+  .products-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+
+  .shop-page-wrap {
+    padding-bottom: 42px;
+  }
+
+  .shop-header-intro {
+    padding: 25px 0 23px;
+  }
+
   .shop-title-main {
-    font-size: 24px;
+    font-size: clamp(22px, 7vw, 27px);
+    margin-bottom: 7px;
+  }
+
+  .shop-quote-sub {
+    font-size: 12px;
+    line-height: 1.55;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+
+  .shop-body-container {
+    margin-top: 14px;
+  }
+
+  .mobile-filter-bar {
+    margin-bottom: 12px;
+  }
+
+  .btn-toggle-filter {
+    min-height: 42px;
+    padding: 9px 12px;
+    border-radius: 10px;
+    font-size: 13px;
+  }
+
+  .pagination-wrapper {
+    gap: 5px;
+    margin-top: 28px;
+    flex-wrap: wrap;
+  }
+
+  .page-btn {
+    padding: 7px 10px;
+    font-size: 12px;
+  }
+}
+
+@media (max-width: 390px) {
+  .container-client {
+    padding-inline: 0.7rem;
+  }
+
+  .products-grid {
+    gap: 8px;
   }
 }
 </style>

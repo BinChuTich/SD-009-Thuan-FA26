@@ -3,6 +3,8 @@ import { ref, computed, nextTick, onMounted, onUnmounted, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import api from '@/api'
 import { formatCurrency } from '@/utils/dinhDang.js'
+import { resolveProductImageUrl, NEUTRAL_PRODUCT_PLACEHOLDER } from '@/utils/luuTruGioHang.js'
+import { getMergedProducts } from '@/utils/danhMucSanPham.js'
 import { currentClientUser, isClientLoggedIn } from '@/utils/taiKhoanKhachHang.js'
 import ModalDangNhap from '@/components/BocCuc/ModalDangNhap.vue'
 
@@ -10,6 +12,7 @@ const router = useRouter()
 const isOpen = ref(false)
 const inputMessage = ref('')
 const isTyping = ref(false)
+const aiTypingLabel = ref('đang kiểm tra dữ liệu shop...')
 const chatBodyRef = ref(null)
 const conversationId = ref(null)
 const conversationStatus = ref(null) // 1: Đang hoạt động, 2: Chờ nhận (Đã chuyển yêu cầu), 0: Đã đóng, null: AI bot mode
@@ -33,6 +36,9 @@ const remainingCountdownSec = ref(120)
 const staffIsTyping = ref(false)
 let clientTypingTimeout = null
 let lastClientTypingPing = 0
+const INACTIVITY_TIMEOUT_SEC = 60
+const FIRST_WARNING_SEC = 30
+const COUNTDOWN_START_SEC = 50
 
 const onClientInput = async () => {
   updateActivity()
@@ -69,7 +75,7 @@ const startCountdown = () => {
   if (countdownInterval) clearInterval(countdownInterval)
   countdownInterval = setInterval(() => {
     const elapsedSec = Math.floor((Date.now() - lastUserActivityTime.value) / 1000)
-    const left = Math.max(0, 15 * 60 - elapsedSec)
+    const left = Math.max(0, INACTIVITY_TIMEOUT_SEC - elapsedSec)
     remainingCountdownSec.value = left
 
     if (left <= 0) {
@@ -92,7 +98,7 @@ const updateActivity = () => {
   warned10Min.value = false
   warned2Min.value = false
   showCountdownBanner.value = false
-  remainingCountdownSec.value = 120
+  remainingCountdownSec.value = 10
   if (countdownInterval) {
     clearInterval(countdownInterval)
     countdownInterval = null
@@ -115,18 +121,13 @@ const handleAutoCloseDueToInactivity = async () => {
   messages.value.push({
     id: 'sys-close-' + Date.now(),
     sender: 'system',
-    text: 'Vì bạn không phản hồi, phiên chat này đã được tự động đóng. Nếu cần hỗ trợ thêm, xin vui lòng bắt đầu một cuộc hội thoại mới. Xin cảm ơn.',
-    isSystem: true
+    text: 'Do không nhận được phản hồi từ bạn trong 1 phút, phiên tư vấn đã được tự động đóng. Khi cần hỗ trợ, bạn có thể bắt đầu một phiên chat mới bất cứ lúc nào. FF T-Shirt luôn sẵn sàng hỗ trợ bạn! 💙',
+    isSystem: true,
+    isAutoClosed: true
   })
   scrollToBottom()
 
-  if (conversationId.value) {
-    try {
-      await api.put(`/api/chat/cuoc-hoi-thoai/${conversationId.value}/trang-thai`, { trangThai: 0 })
-    } catch (e) {
-      console.warn('Lỗi đồng bộ đóng phiên tới server:', e)
-    }
-  }
+  // Backend cũng kiểm tra mốc 1 phút và lưu thông báo đóng phiên vào lịch sử.
 }
 
 const ratingScore = ref(5)
@@ -135,6 +136,14 @@ const isSubmittingRating = ref(false)
 const hasSubmittedRating = ref(false)
 const currentRatingInfo = ref(null)
 const hoverScore = ref(0)
+
+const resetRatingState = () => {
+  hasSubmittedRating.value = false
+  currentRatingInfo.value = null
+  ratingScore.value = 5
+  ratingComment.value = ''
+  hoverScore.value = 0
+}
 
 const getRatingLabel = (score) => {
   switch (score) {
@@ -186,6 +195,7 @@ const submitRating = async () => {
 }
 
 const CHAT_STORAGE_KEY = 'fftshirt_client_chat_conv_id'
+const STAFF_REQUESTED_STORAGE_KEY = 'fftshirt_client_staff_requested'
 
 // Tải danh sách sản phẩm và các đợt giảm giá đang hoạt động
 const loadFeaturedProducts = async () => {
@@ -208,8 +218,10 @@ const loadFeaturedProducts = async () => {
     }
 
     // 3. Tải danh sách sản phẩm từ backend
-    const res = await api.get('/api/san-pham?page=0&size=50')
-    const list = res.data?.content || res.data || []
+    const res = await api.get('/api/san-pham', {
+      params: { page: 0, size: 50, trangThai: 1, conHang: true, _ts: Date.now() }
+    })
+    const list = getMergedProducts(res.data?.content || res.data || [])
     featuredProducts.value = list
 
     // Lọc các sản phẩm đang có đợt giảm giá thực tế đang hoạt động
@@ -242,7 +254,7 @@ const loadFeaturedProducts = async () => {
 // Gợi ý thao tác nhanh ở chân khung chat chuẩn video (chỉ hiện "Gặp nhân viên" khi đã đăng nhập)
 const quickPromptChips = computed(() => {
   const chips = [
-    { text: 'Sản phẩm bán chạy', type: 'bestseller' },
+    { text: 'Sản phẩm được mua nhiều', type: 'bestseller' },
     { text: 'Sản phẩm đang giảm giá', type: 'promo' },
     { text: 'Tư vấn size', type: 'size' }
   ]
@@ -254,15 +266,11 @@ const quickPromptChips = computed(() => {
 
 // Danh sách các lựa chọn hành động nhanh ở tin nhắn chào mừng (chuẩn, không có đổi trả, không có chất liệu form dáng)
 const welcomeActions = computed(() => {
-  const acts = [
+  return [
     { text: '📏 Tư vấn chọn size', type: 'size' },
     { text: '🚚 Tra cứu đơn hàng', type: 'track' },
     { text: '🔥 Xem ưu đãi hôm nay', type: 'promo' }
   ]
-  if (isClientLoggedIn.value) {
-    acts.push({ text: '💬 Gặp nhân viên tư vấn', type: 'agent' })
-  }
-  return acts
 })
 
 // Tiêu đề phụ (Subtitle) theo trạng thái chuẩn video & ảnh
@@ -284,8 +292,8 @@ const createWelcomeMessage = () => {
     id: 'welcome-0',
     sender: 'bot',
     text: isClientLoggedIn.value
-      ? `Xin chào ${currentClientUser.value?.name || 'quý khách'}! FF T-Shirt có thể hỗ trợ gì cho bạn hôm nay ạ?`
-      : 'Xin chào bạn! FF T-Shirt có thể hỗ trợ tư vấn chọn size, sản phẩm hoặc ưu đãi nào cho bạn hôm nay ạ?',
+        ? `Xin chào ${currentClientUser.value?.name || 'quý khách'}! FF T-Shirt có thể hỗ trợ gì cho bạn hôm nay ạ?`
+        : 'Xin chào bạn! FF T-Shirt có thể hỗ trợ tư vấn chọn size, sản phẩm hoặc ưu đãi nào cho bạn hôm nay ạ?',
     time: 'Vừa xong',
     actions: welcomeActions.value
   }
@@ -334,16 +342,19 @@ const scrollToBottom = () => {
 const initOrLoadConversation = async () => {
   if (!isClientLoggedIn.value) return
   const savedId = localStorage.getItem(CHAT_STORAGE_KEY)
+  const hasRequestedStaff = localStorage.getItem(STAFF_REQUESTED_STORAGE_KEY) === 'true'
+
+  // Chỉ khôi phục phiên mà khách đã chủ động yêu cầu hỗ trợ trước đó.
+  // Không gọi API khởi tạo ở đây vì backend sẽ tạo một phiên "Chờ nhận",
+  // khiến yêu cầu gặp nhân viên bị gửi ngay khi khách vừa mở trang.
+  if (!savedId || !hasRequestedStaff) {
+    localStorage.removeItem(CHAT_STORAGE_KEY)
+    localStorage.removeItem(STAFF_REQUESTED_STORAGE_KEY)
+    return
+  }
 
   try {
-    const payload = {
-      cuocHoiThoaiId: savedId ? Number(savedId) : null,
-      khachHangId: currentClientUser.value?.id || null,
-      tenKhachHang: currentClientUser.value?.name || null,
-      soDienThoai: currentClientUser.value?.phone || null
-    }
-
-    const res = await api.post('/api/chat/khoi-tao', payload)
+    const res = await api.get(`/api/chat/cuoc-hoi-thoai/${Number(savedId)}`)
     if (res.data && res.data.id) {
       if (res.data.trangThai === 0) {
         conversationId.value = res.data.id
@@ -362,7 +373,14 @@ const initOrLoadConversation = async () => {
       await checkExistingRating(res.data.id)
     }
   } catch (e) {
-    console.warn('Lỗi kết nối chat server:', e)
+    // ID có thể đã hết hiệu lực khi backend khởi động lại. Xóa ID cũ và
+    // giữ widget ở chế độ bot; phiên nhân viên chỉ được tạo khi khách bấm nút.
+    conversationId.value = null
+    conversationStatus.value = null
+    assignedStaffName.value = null
+    localStorage.removeItem(CHAT_STORAGE_KEY)
+    localStorage.removeItem(STAFF_REQUESTED_STORAGE_KEY)
+    console.warn('Không thể khôi phục phiên chat cũ:', e)
   }
 }
 
@@ -372,19 +390,28 @@ const cleanMsgContent = (txt) => {
   return txt.replace(/^Nhân viên\s+/i, '')
 }
 
+// Chỉ nhận diện câu xác nhận đã đóng; không được nhầm "sắp kết thúc" là đã đóng.
+const isConversationCloseContent = (text) => {
+  if (!text) return false
+  const normalized = String(text).toLowerCase()
+  return normalized.includes('đã kết thúc') || normalized.includes('đã được tự động đóng')
+}
+
 // Nạp lịch sử tin nhắn từ Backend
 const loadMessages = async () => {
   if (!conversationId.value) return
   try {
     const res = await api.get(`/api/chat/cuoc-hoi-thoai/${conversationId.value}/tin-nhan`)
     if (Array.isArray(res.data) && res.data.length > 0) {
-      const isClosed = res.data.some(m => m.noiDung && (m.noiDung.includes('kết thúc') || m.noiDung.includes('tự động đóng')))
+      const isClosed = res.data.some(m => isConversationCloseContent(m.noiDung))
 
       const dbMsgs = res.data.map(m => {
         const isRating = m.nguoiGui === 'DANH_GIA' || !!m.danhGia
         const isStaff = m.nguoiGui === 'NHAN_VIEN' || m.nguoiGui === 'ADMIN'
-        const isClose = m.noiDung && (m.noiDung.includes('kết thúc') || m.noiDung.includes('tự động đóng'))
-        const isWarning = m.noiDung && m.noiDung.includes('Bạn vẫn còn ở đó chứ')
+        const isBot = m.nguoiGui === 'BOT' || m.nguoiGui === 'AI'
+        const isClose = isConversationCloseContent(m.noiDung)
+        const isAutoClosed = isClose && m.noiDung.includes('không nhận được phản hồi')
+        const isWarning = m.noiDung && (m.noiDung.includes('Bạn vẫn còn ở đó chứ') || m.noiDung.includes('10 giây nữa để tiếp tục trò chuyện'))
         const isSystem = m.nguoiGui === 'HE_THONG' || isClose || isWarning || (m.noiDung && (m.noiDung.includes('tiếp nhận') || m.noiDung.includes('Yêu cầu hỗ trợ trực tiếp')))
 
         if (isRating) {
@@ -398,25 +425,27 @@ const loadMessages = async () => {
         }
         return {
           id: m.id,
-          sender: isRating ? 'rating' : (isSystem ? 'system' : (m.nguoiGui === 'KHACH_HANG' ? 'user' : 'staff')),
+          serverPersisted: true,
+          sender: isRating ? 'rating' : (isSystem ? 'system' : (isBot ? 'bot' : (m.nguoiGui === 'KHACH_HANG' ? 'user' : 'staff'))),
           text: cleanMsgContent(m.noiDung),
           staffName: m.tenNhanVien || (isStaff ? 'Chuyên viên tư vấn' : null),
           time: formatMsgTime(m.ngayTao),
           isSystem,
           isWarning,
+          isAutoClosed,
           ratingData: m.danhGia || null
         }
       })
 
       const welcome = messages.value.find(m => m.id === 'welcome-0') || createWelcomeMessage()
       const waitingSysMsg = conversationStatus.value === 2
-        ? [{
+          ? [{
             id: 'sys-transfer',
             sender: 'system',
             text: 'Yêu cầu hỗ trợ trực tiếp đã được gửi. Vui lòng chờ nhân viên tiếp nhận cuộc trò chuyện.',
             isSystem: true
           }]
-        : []
+          : []
       messages.value = [welcome, ...waitingSysMsg, ...dbMsgs]
       scrollToBottom()
 
@@ -430,13 +459,13 @@ const loadMessages = async () => {
     } else {
       const welcome = messages.value.find(m => m.id === 'welcome-0') || createWelcomeMessage()
       const waitingSysMsg = conversationStatus.value === 2
-        ? [{
+          ? [{
             id: 'sys-transfer',
             sender: 'system',
             text: 'Yêu cầu hỗ trợ trực tiếp đã được gửi. Vui lòng chờ nhân viên tiếp nhận cuộc trò chuyện.',
             isSystem: true
           }]
-        : []
+          : []
       messages.value = [welcome, ...waitingSysMsg]
       scrollToBottom()
     }
@@ -455,7 +484,9 @@ const pollNewMessages = async () => {
         const convRes = await api.get(`/api/chat/cuoc-hoi-thoai/${conversationId.value}`)
         if (convRes.data) {
           if (convRes.data.trangThai !== undefined && convRes.data.trangThai !== null) {
-            conversationStatus.value = convRes.data.trangThai
+            const nextStatus = convRes.data.trangThai
+            if (nextStatus === 1 && conversationStatus.value !== 1) updateActivity()
+            conversationStatus.value = nextStatus
             if (convRes.data.tenNhanVien) {
               assignedStaffName.value = convRes.data.tenNhanVien
             }
@@ -477,8 +508,10 @@ const pollNewMessages = async () => {
     }
 
     const numericIds = messages.value
-      .map(m => typeof m.id === 'number' ? m.id : 0)
-      .filter(n => n > 0)
+        // ID tạm trên client dùng Date.now() và lớn hơn ID backend rất nhiều.
+        // Chỉ dùng ID đã được server xác nhận, nếu không polling sẽ bỏ qua mọi tin mới.
+        .map(m => m.serverPersisted && typeof m.id === 'number' ? m.id : 0)
+        .filter(n => n > 0)
     const lastId = numericIds.length > 0 ? Math.max(...numericIds) : 0
 
     const res = await api.get(`/api/chat/cuoc-hoi-thoai/${conversationId.value}/tin-nhan?lastId=${lastId}`)
@@ -489,8 +522,10 @@ const pollNewMessages = async () => {
         if (!messages.value.some(existing => existing.id === m.id)) {
           const isRating = m.nguoiGui === 'DANH_GIA' || !!m.danhGia
           const isStaff = m.nguoiGui === 'NHAN_VIEN' || m.nguoiGui === 'ADMIN'
-          const isClose = m.noiDung && (m.noiDung.includes('kết thúc') || m.noiDung.includes('tự động đóng'))
-          const isWarning = m.noiDung && m.noiDung.includes('Bạn vẫn còn ở đó chứ')
+          const isBot = m.nguoiGui === 'BOT' || m.nguoiGui === 'AI'
+          const isClose = isConversationCloseContent(m.noiDung)
+          const isAutoClosed = isClose && m.noiDung.includes('không nhận được phản hồi')
+          const isWarning = m.noiDung && (m.noiDung.includes('Bạn vẫn còn ở đó chứ') || m.noiDung.includes('10 giây nữa để tiếp tục trò chuyện'))
           const isSystem = m.nguoiGui === 'HE_THONG' || isClose || isWarning || (m.noiDung && (m.noiDung.includes('tiếp nhận') || m.noiDung.includes('Yêu cầu hỗ trợ trực tiếp')))
 
           if (isRating) {
@@ -510,18 +545,19 @@ const pollNewMessages = async () => {
           if (isWarning) {
             // Khi khách đã phản hồi gần đây (< 5 phút), không thêm các thông báo nhắc nhở cũ
             const elapsedSec = Math.floor((Date.now() - lastUserActivityTime.value) / 1000)
-            if (elapsedSec < 5 * 60) {
+            if (elapsedSec < FIRST_WARNING_SEC) {
               return
             }
-            if (!warned2Min.value && conversationStatus.value !== 0 && m.noiDung && m.noiDung.includes('2 phút nữa')) {
+            if (!warned2Min.value && conversationStatus.value !== 0 && m.noiDung && m.noiDung.includes('10 giây nữa')) {
               warned2Min.value = true
               showCountdownBanner.value = true
-              remainingCountdownSec.value = 120
+              remainingCountdownSec.value = 10
               startCountdown()
             }
           }
 
           if (isClose) {
+            messages.value = messages.value.filter(existing => !existing.isAutoClosed)
             conversationStatus.value = 0
             assignedStaffName.value = null
             showCountdownBanner.value = false
@@ -534,12 +570,14 @@ const pollNewMessages = async () => {
 
           messages.value.push({
             id: m.id,
-            sender: isRating ? 'rating' : (isSystem ? 'system' : (m.nguoiGui === 'KHACH_HANG' ? 'user' : 'staff')),
+            serverPersisted: true,
+            sender: isRating ? 'rating' : (isSystem ? 'system' : (isBot ? 'bot' : (m.nguoiGui === 'KHACH_HANG' ? 'user' : 'staff'))),
             text: cleanMsgContent(m.noiDung),
             staffName: m.tenNhanVien || (isStaff ? 'Chuyên viên tư vấn' : null),
             time: formatMsgTime(m.ngayTao),
             isSystem,
             isWarning,
+            isAutoClosed,
             ratingData: m.danhGia || null
           })
         }
@@ -575,11 +613,9 @@ const resetToNewSession = () => {
   conversationId.value = null
   conversationStatus.value = null
   assignedStaffName.value = null
-  hasSubmittedRating.value = false
-  currentRatingInfo.value = null
-  ratingScore.value = 5
-  ratingComment.value = ''
+  resetRatingState()
   localStorage.removeItem(CHAT_STORAGE_KEY)
+  localStorage.removeItem(STAFF_REQUESTED_STORAGE_KEY)
   messages.value = [createWelcomeMessage()]
   inputMessage.value = ''
   scrollToBottom()
@@ -731,7 +767,7 @@ const showPromoProducts = async () => {
   await loadFeaturedProducts()
 
   const activePromoList = discountProducts.value.filter(p =>
-    p.coGiamGia === true || (p.minGiaSauGiam && p.minGia && Number(p.minGiaSauGiam) < Number(p.minGia))
+      p.coGiamGia === true || (p.minGiaSauGiam && p.minGia && Number(p.minGiaSauGiam) < Number(p.minGia))
   )
 
   if (activePromoList.length > 0) {
@@ -741,15 +777,15 @@ const showPromoProducts = async () => {
     const campaign = campaignNames.length > 0 ? campaignNames.join(', ') : 'Đợt Giảm Giá Đang Hoạt Động'
 
     showBotReply(
-      `Dạ, FF T-Shirt đang diễn ra chương trình **${campaign}** với mức ưu đãi lên đến **${maxPct > 0 ? maxPct + '%' : 'hấp dẫn'}**! 🔥
+        `Dạ, FF T-Shirt đang diễn ra chương trình **${campaign}** với mức ưu đãi lên đến **${maxPct > 0 ? maxPct + '%' : 'hấp dẫn'}**! 🔥
 
 Dưới đây là các sản phẩm đang áp dụng giảm giá trực tiếp trong đợt này dành cho bạn: 👇`,
-      list
+        list
     )
   } else {
     showBotReply(
-      `Dạ hiện tại các chương trình đợt giảm giá vừa kết thúc hoặc đang chuẩn bị cập nhật đợt mới.\n\nFF T-Shirt xin gợi ý các sản phẩm đang có giá tốt nhất tại cửa hàng dưới đây nhé! 👇`,
-      featuredProducts.value.slice(0, 4)
+        `Dạ hiện tại các chương trình đợt giảm giá vừa kết thúc hoặc đang chuẩn bị cập nhật đợt mới.\n\nFF T-Shirt xin gợi ý các sản phẩm đang có giá tốt nhất tại cửa hàng dưới đây nhé! 👇`,
+        featuredProducts.value.slice(0, 4)
     )
   }
 }
@@ -767,7 +803,7 @@ const handleActionClick = (action) => {
     })
     scrollToBottom()
     showBotReply(
-      'Dạ, bạn gửi giúp shop Chiều cao và Cân nặng (Ví dụ: 1m70 - 65kg) để shop chọn size chuẩn và vừa vặn nhất cho bạn nhé! 📏'
+        'Dạ, bạn gửi giúp shop Chiều cao và Cân nặng (Ví dụ: 1m70 - 65kg) để shop chọn size chuẩn và vừa vặn nhất cho bạn nhé! 📏'
     )
   } else if (action.type === 'track') {
     triggerOrderLookupPrompt()
@@ -782,7 +818,7 @@ const handleActionClick = (action) => {
     showPromoProducts()
   } else if (action.type === 'agent') {
     if (!isClientLoggedIn.value) {
-      showBotReply('Dạ, để kết nối và trò chuyện trực tiếp với nhân viên tư vấn của FF T-Shirt, bạn vui lòng đăng nhập tài khoản trước nhé! ❤️')
+      showBotReply('Vui lòng đăng nhập để kết nối với nhân viên tư vấn.')
       showLoginModal.value = true
       return
     }
@@ -790,7 +826,7 @@ const handleActionClick = (action) => {
   }
 }
 
-// Xử lý khi khách bấm các chip gợi ý nhanh (Sản phẩm bán chạy, Giảm giá, Tư vấn size, Gặp nhân viên)
+// Xử lý khi khách bấm các chip gợi ý nhanh (Lượt mua cao, Giảm giá, Tư vấn size, Gặp nhân viên)
 const handleChipClick = (chip) => {
   if (!chip) return
   updateActivity()
@@ -799,13 +835,13 @@ const handleChipClick = (chip) => {
     messages.value.push({
       id: Date.now(),
       sender: 'user',
-      text: 'Sản phẩm bán chạy',
+      text: 'Sản phẩm được mua nhiều',
       time: 'Vừa xong'
     })
     scrollToBottom()
     showBotReply(
-      'Dựa trên các đơn hàng đã hoàn thành, đây là những mẫu áo thun & polo có lượng bán tốt nhất tại FF T-Shirt. Bạn có thể chọn trực tiếp một sản phẩm để xem chi tiết:',
-      featuredProducts.value.slice(0, 4)
+        'Dựa trên các đơn hàng đã hoàn thành, đây là những mẫu áo thun & polo có lượng bán tốt nhất tại FF T-Shirt. Bạn có thể chọn trực tiếp một sản phẩm để xem chi tiết:',
+        featuredProducts.value.slice(0, 4)
     )
   } else if (chip.type === 'promo') {
     messages.value.push({
@@ -825,11 +861,11 @@ const handleChipClick = (chip) => {
     })
     scrollToBottom()
     showBotReply(
-      'Dạ, bạn gửi giúp shop Chiều cao và Cân nặng (Ví dụ: 1m70 - 65kg) để shop chọn size chuẩn và vừa vặn nhất cho bạn nhé! 📏'
+        'Dạ, bạn gửi giúp shop Chiều cao và Cân nặng (Ví dụ: 1m70 - 65kg) để shop chọn size chuẩn và vừa vặn nhất cho bạn nhé! 📏'
     )
   } else if (chip.type === 'agent') {
     if (!isClientLoggedIn.value) {
-      showBotReply('Dạ, để kết nối và trò chuyện trực tiếp với nhân viên tư vấn của FF T-Shirt, bạn vui lòng đăng nhập tài khoản trước nhé! ❤️')
+      showBotReply('Vui lòng đăng nhập để kết nối với nhân viên tư vấn.')
       showLoginModal.value = true
       return
     }
@@ -882,7 +918,10 @@ const sendMessageText = async (txt) => {
     const res = await api.post('/api/chat/gui-tin-nhan', payload)
     if (res.data && res.data.id) {
       const match = messages.value.find(m => m.id === tempId)
-      if (match) match.id = res.data.id
+      if (match) {
+        match.id = res.data.id
+        match.serverPersisted = true
+      }
     }
     if (clientTypingTimeout) clearTimeout(clientTypingTimeout)
     if (conversationId.value) {
@@ -894,18 +933,30 @@ const sendMessageText = async (txt) => {
 }
 
 const showBotReply = (replyText, products = null) => {
-  isTyping.value = true
-  setTimeout(() => {
-    isTyping.value = false
-    messages.value.push({
-      id: 'bot-' + Date.now(),
-      sender: 'bot',
-      text: replyText,
-      products: products || null,
-      time: 'Vừa xong'
-    })
-    scrollToBottom()
-  }, 350)
+  isTyping.value = false
+  messages.value.push({
+    id: 'bot-' + Date.now(),
+    sender: 'bot',
+    text: replyText,
+    products: products || null,
+    time: 'Vừa xong'
+  })
+  scrollToBottom()
+}
+
+// AI chạy ở Spring Boot để API key không bao giờ xuất hiện trên trình duyệt.
+// Khi AI bên ngoài tạm lỗi, backend vẫn phân tích tiếng Việt cục bộ và truy vấn dữ liệu thật từ DB.
+const requestAiShoppingAssistant = async (text) => {
+  const history = messages.value
+    .slice(0, -1)
+    .filter(message => message?.text && (message.sender === 'user' || message.sender === 'bot'))
+    .slice(-8)
+    .map(message => ({
+      role: message.sender === 'user' ? 'user' : 'assistant',
+      content: String(message.text).slice(0, 1000)
+    }))
+  const response = await api.post('/api/ai-chat/message', { message: text, history })
+  return response.data
 }
 
 // BỘ NÃO TƯ VẤN THÔNG MINH CỦA FF T-SHIRT
@@ -1085,13 +1136,28 @@ const handleSend = async () => {
     return
   }
 
-  showBotReply(aiResult.text)
+  try {
+    aiTypingLabel.value = 'đang đối chiếu màu, size và tồn kho...'
+    isTyping.value = true
+    const assistantResult = await requestAiShoppingAssistant(txt)
+    isTyping.value = false
+    aiTypingLabel.value = 'đang kiểm tra dữ liệu shop...'
+    showBotReply(
+        assistantResult?.reply || aiResult.text,
+        Array.isArray(assistantResult?.products) ? assistantResult.products : null
+    )
+  } catch (error) {
+    console.warn('AI shopping assistant unavailable, using local chat rules:', error)
+    isTyping.value = false
+    aiTypingLabel.value = 'đang kiểm tra dữ liệu shop...'
+    showBotReply(aiResult.text)
+  }
 }
 
 // Xử lý yêu cầu gặp nhân viên tư vấn: Đẩy vào Chờ nhận (trangThai = 2)
 const handleStaffRequest = async () => {
   if (!isClientLoggedIn.value) {
-    showBotReply('Dạ, để kết nối và trò chuyện trực tiếp với nhân viên tư vấn của FF T-Shirt, bạn vui lòng đăng nhập tài khoản trước nhé! ❤️')
+    showBotReply('Vui lòng đăng nhập để kết nối với nhân viên tư vấn.')
     showLoginModal.value = true
     return
   }
@@ -1109,7 +1175,13 @@ const handleStaffRequest = async () => {
     return
   }
 
+  // Chụp lịch sử trước khi thêm thông báo chuyển nhân viên để đồng bộ sang backend.
+  const historyToSync = messages.value
+    .filter(m => m?.text && (m.sender === 'user' || m.sender === 'bot') && m.id !== 'welcome-0')
+    .map(m => ({ sender: m.sender, text: String(m.text).slice(0, 2000) }))
+
   // Tạo phiên mới và gửi yêu cầu hỗ trợ (trangThai = 2)
+  resetRatingState()
   conversationId.value = null
   conversationStatus.value = 2
   assignedStaffName.value = null
@@ -1124,10 +1196,10 @@ const handleStaffRequest = async () => {
   })
   scrollToBottom()
 
-  await requestStaffSupport()
+  await requestStaffSupport(historyToSync)
 }
 
-const requestStaffSupport = async () => {
+const requestStaffSupport = async (historyToSync = []) => {
   if (!isClientLoggedIn.value) return
   try {
     const payload = {
@@ -1137,10 +1209,25 @@ const requestStaffSupport = async () => {
     }
     const res = await api.post('/api/chat/khoi-tao', payload)
     if (res.data && res.data.id) {
+      resetRatingState()
       conversationId.value = res.data.id
       conversationStatus.value = res.data.trangThai || 2
       localStorage.setItem(CHAT_STORAGE_KEY, String(res.data.id))
+      localStorage.setItem(STAFF_REQUESTED_STORAGE_KEY, 'true')
+      // Lưu cả phần khách đã trao đổi với bot để reload không mất lịch sử.
+      // BOT được giữ riêng, không bị hiểu nhầm là tin nhắn nhân viên.
+      for (const item of historyToSync) {
+        await api.post('/api/chat/gui-tin-nhan', {
+          cuocHoiThoaiId: res.data.id,
+          khachHangId: currentClientUser.value?.id || null,
+          tenKhachHang: currentClientUser.value?.name || null,
+          soDienThoai: currentClientUser.value?.phone || null,
+          nguoiGui: item.sender === 'user' ? 'KHACH_HANG' : 'BOT',
+          noiDung: item.text
+        })
+      }
       await api.put(`/api/chat/cuoc-hoi-thoai/${res.data.id}/yeu-cau-ho-tro`).catch(() => {})
+      await loadMessages()
     }
   } catch (e) {
     console.warn('Lỗi gửi yêu cầu hỗ trợ nhân viên:', e)
@@ -1153,6 +1240,7 @@ const refreshChatOnLogin = async () => {
   conversationStatus.value = null
   assignedStaffName.value = null
   localStorage.removeItem(CHAT_STORAGE_KEY)
+  localStorage.removeItem(STAFF_REQUESTED_STORAGE_KEY)
   messages.value = [createWelcomeMessage()]
 }
 
@@ -1165,11 +1253,16 @@ const onLoginSuccess = async () => {
 onMounted(() => {
   loadFeaturedProducts()
   const savedId = localStorage.getItem(CHAT_STORAGE_KEY)
+  const hasRequestedStaff = localStorage.getItem(STAFF_REQUESTED_STORAGE_KEY) === 'true'
   if (savedId) {
     conversationId.value = Number(savedId)
   }
-  if (isClientLoggedIn.value) {
+  if (isClientLoggedIn.value && savedId && hasRequestedStaff) {
     initOrLoadConversation()
+  } else if (savedId) {
+    conversationId.value = null
+    localStorage.removeItem(CHAT_STORAGE_KEY)
+    localStorage.removeItem(STAFF_REQUESTED_STORAGE_KEY)
   }
   pollTimer = setInterval(pollNewMessages, 1200)
 
@@ -1179,15 +1272,15 @@ onMounted(() => {
     if (!isOpen.value || conversationStatus.value !== 1) return
     const elapsedSec = Math.floor((Date.now() - lastUserActivityTime.value) / 1000)
 
-    // 1. Cảnh báo sau 5 phút không phản hồi (còn 10 phút)
-    if (elapsedSec >= 5 * 60 && !warned5Min.value) {
+    // 1. Sau 30 giây: nhắc khách phản hồi
+    if (elapsedSec >= FIRST_WARNING_SEC && !warned5Min.value) {
       warned5Min.value = true
-      const exists = messages.value.some(m => m.text && m.text.includes('10 phút nữa'))
+      const exists = messages.value.some(m => m.text && m.text.includes('30 giây nữa'))
       if (!exists) {
         messages.value.push({
           id: 'sys-warn-5-' + Date.now(),
           sender: 'system',
-          text: 'Bạn vẫn còn ở đó chứ? Phiên chat sẽ tự động đóng sau 10 phút nữa nếu bạn không phản hồi.',
+          text: 'Bạn vẫn còn ở đó chứ? Phiên tư vấn sẽ tự động đóng sau 30 giây nữa nếu bạn chưa phản hồi.',
           isSystem: true,
           isWarning: true
         })
@@ -1195,35 +1288,19 @@ onMounted(() => {
       }
     }
 
-    // 2. Cảnh báo sau 10 phút không phản hồi (còn 5 phút)
-    if (elapsedSec >= 10 * 60 && !warned10Min.value) {
-      warned10Min.value = true
-      const exists = messages.value.some(m => m.text && m.text.includes('5 phút nữa'))
-      if (!exists) {
-        messages.value.push({
-          id: 'sys-warn-10-' + Date.now(),
-          sender: 'system',
-          text: 'Bạn vẫn còn ở đó chứ? Phiên chat sẽ tự động đóng sau 5 phút nữa nếu bạn không phản hồi.',
-          isSystem: true,
-          isWarning: true
-        })
-        scrollToBottom()
-      }
-    }
-
-    // 3. Cảnh báo trước 2 phút (sau 13 phút = 780s không phản hồi)
-    if (elapsedSec >= 13 * 60 && !warned2Min.value) {
+    // 2. Sau 50 giây: hiện đếm ngược 10 giây
+    if (elapsedSec >= COUNTDOWN_START_SEC && !warned2Min.value) {
       warned2Min.value = true
       showCountdownBanner.value = true
-      remainingCountdownSec.value = Math.max(0, 15 * 60 - elapsedSec)
+      remainingCountdownSec.value = Math.max(0, INACTIVITY_TIMEOUT_SEC - elapsedSec)
       startCountdown()
 
-      const exists = messages.value.some(m => m.text && m.text.includes('2 phút nữa'))
+      const exists = messages.value.some(m => m.text && m.text.includes('10 giây nữa'))
       if (!exists) {
         messages.value.push({
           id: 'sys-warn-2-' + Date.now(),
           sender: 'system',
-          text: 'Bạn vẫn còn ở đó chứ? Nếu bạn không phản hồi trong 2 phút nữa, phiên chat này sẽ tự động đóng.',
+          text: 'Phiên tư vấn sắp kết thúc. Bạn vui lòng gửi tin nhắn trong 10 giây nữa để tiếp tục trò chuyện nhé.',
           isSystem: true,
           isWarning: true
         })
@@ -1231,8 +1308,8 @@ onMounted(() => {
       }
     }
 
-    // 4. Tự động đóng phiên sau 15 phút (900s) không phản hồi
-    if (elapsedSec >= 15 * 60) {
+    // 3. Tự động đóng phiên sau 1 phút không phản hồi
+    if (elapsedSec >= INACTIVITY_TIMEOUT_SEC) {
       handleAutoCloseDueToInactivity()
     }
   }, 2000)
@@ -1247,9 +1324,11 @@ onUnmounted(() => {
   window.removeEventListener('client-auth-change', refreshChatOnLogin)
 })
 
-watch(() => currentClientUser.value, async (newVal) => {
+watch(() => currentClientUser.value, async (newVal, oldVal) => {
   if (newVal) {
-    await refreshChatOnLogin()
+    // Khi trạng thái tài khoản được hydrate sau lúc mount, phải khôi phục phiên
+    // hiện tại thay vì xóa ID khiến polling realtime mất mục tiêu.
+    if (!oldVal) await initOrLoadConversation()
   } else {
     resetToNewSession()
   }
@@ -1260,10 +1339,10 @@ watch(() => currentClientUser.value, async (newVal) => {
   <div class="chat-widget-root">
     <!-- NÚT BONG BÓNG CHAT NỔI (Khi đóng: 'Tư vấn' | Khi mở: 'Đóng') - Chuẩn màu cũ #496883 -->
     <button
-      class="chat-floating-btn"
-      :class="{ 'is-open': isOpen }"
-      @click="toggleChat"
-      title="Hỗ trợ trực tuyến"
+        class="chat-floating-btn"
+        :class="{ 'is-open': isOpen }"
+        @click="toggleChat"
+        title="Hỗ trợ trực tuyến"
     >
       <template v-if="!isOpen">
         <!-- Icon Chat -->
@@ -1295,14 +1374,32 @@ watch(() => currentClientUser.value, async (newVal) => {
           </div>
           <span class="status-subtext">{{ chatSubtitle }}</span>
         </div>
-        <button class="btn-collapse" @click="isOpen = false">Thu gọn</button>
+        <div class="chat-header-actions">
+          <button
+              type="button"
+              class="btn-meet-agent"
+              @click="handleActionClick({ type: 'agent' })"
+          >
+            <span aria-hidden="true">💬</span>
+            Gặp nhân viên tư vấn
+          </button>
+          <button
+              type="button"
+              class="btn-collapse"
+              title="Đóng khung tư vấn"
+              aria-label="Đóng khung tư vấn"
+              @click="isOpen = false"
+          >
+            ×
+          </button>
+        </div>
       </div>
 
-      <!-- Thanh đếm ngược cảnh báo 2 phút sắp tự động đóng phiên -->
+      <!-- Thanh đếm ngược 10 giây sắp tự động đóng phiên -->
       <transition name="slide-down">
         <div
-          v-if="showCountdownBanner && conversationStatus !== 0"
-          class="countdown-warning-banner"
+            v-if="showCountdownBanner && conversationStatus !== 0"
+            class="countdown-warning-banner"
         >
           <div class="cwb-left">
             <span class="cwb-icon">⏳</span>
@@ -1312,10 +1409,10 @@ watch(() => currentClientUser.value, async (newVal) => {
             </div>
           </div>
           <button
-            type="button"
-            class="btn-cwb-dismiss"
-            @click="dismissCountdownBanner"
-            title="Ẩn thanh đếm ngược"
+              type="button"
+              class="btn-cwb-dismiss"
+              @click="dismissCountdownBanner"
+              title="Ẩn thanh đếm ngược"
           >
             Đã hiểu
           </button>
@@ -1326,16 +1423,19 @@ watch(() => currentClientUser.value, async (newVal) => {
       <div class="chat-body" ref="chatBodyRef">
         <!-- Vòng lặp tin nhắn -->
         <div
-          v-for="msg in messages"
-          :key="msg.id"
-          class="message-row"
-          :class="[msg.sender, { 'is-system-row': msg.isSystem }]"
+            v-for="msg in messages"
+            :key="msg.id"
+            class="message-row"
+            :class="[msg.sender, { 'is-system-row': msg.isSystem }]"
         >
           <!-- Thông báo hệ thống nhẹ nhàng ở giữa màn hình (chuẩn video & ảnh 3) -->
           <div
-            v-if="msg.isSystem"
-            class="system-event-bubble"
-            :class="{ 'warning-timeout-bubble': msg.isWarning || (msg.text && msg.text.includes('Bạn vẫn còn ở đó chứ')) }"
+              v-if="msg.isSystem"
+              class="system-event-bubble"
+              :class="{
+                'warning-timeout-bubble': msg.isWarning || (msg.text && msg.text.includes('Bạn vẫn còn ở đó chứ')),
+                'auto-closed-bubble': msg.isAutoClosed
+              }"
           >
             {{ msg.text }}
           </div>
@@ -1353,10 +1453,10 @@ watch(() => currentClientUser.value, async (newVal) => {
             </div>
             <div class="rb-stars-row">
               <span
-                v-for="s in 5"
-                :key="s"
-                class="rb-star-icon"
-                :class="{ filled: s <= (msg.ratingData?.diemDanhGia || 5) }"
+                  v-for="s in 5"
+                  :key="s"
+                  class="rb-star-icon"
+                  :class="{ filled: s <= (msg.ratingData?.diemDanhGia || 5) }"
               >★</span>
               <span class="rb-score-num">{{ msg.ratingData?.diemDanhGia || 5 }}/5 Sao</span>
             </div>
@@ -1391,17 +1491,17 @@ watch(() => currentClientUser.value, async (newVal) => {
               <div v-if="msg.isOrderLookup" class="order-lookup-inline-box">
                 <div class="lookup-input-group">
                   <input
-                    v-model="orderSearchCode"
-                    type="text"
-                    placeholder="Nhập mã đơn (Ví dụ: HD001)..."
-                    class="lookup-text-input"
-                    @keydown.enter.prevent="doOrderLookup(orderSearchCode)"
+                      v-model="orderSearchCode"
+                      type="text"
+                      placeholder="Nhập mã đơn (Ví dụ: HD001)..."
+                      class="lookup-text-input"
+                      @keydown.enter.prevent="doOrderLookup(orderSearchCode)"
                   />
                   <button
-                    type="button"
-                    class="btn-lookup-submit"
-                    :disabled="isSearchingOrder || !orderSearchCode.trim()"
-                    @click="doOrderLookup(orderSearchCode)"
+                      type="button"
+                      class="btn-lookup-submit"
+                      :disabled="isSearchingOrder || !orderSearchCode.trim()"
+                      @click="doOrderLookup(orderSearchCode)"
                   >
                     <span v-if="isSearchingOrder">Đang tìm...</span>
                     <span v-else>Tra cứu</span>
@@ -1424,10 +1524,10 @@ watch(() => currentClientUser.value, async (newVal) => {
                 <!-- Thanh tiến trình hành trình (Timeline Delivery Steps) -->
                 <div class="otc-timeline-wrapper">
                   <div
-                    v-for="(step, sIdx) in msg.trackingData.steps"
-                    :key="sIdx"
-                    class="otc-step-item"
-                    :class="{
+                      v-for="(step, sIdx) in msg.trackingData.steps"
+                      :key="sIdx"
+                      class="otc-step-item"
+                      :class="{
                       'is-completed': step.completed,
                       'is-current': step.current,
                       'is-cancelled': step.isCancelled,
@@ -1468,9 +1568,9 @@ watch(() => currentClientUser.value, async (newVal) => {
 
                 <!-- Nút liên kết xem chi tiết trên trang Tra cứu -->
                 <button
-                  type="button"
-                  class="otc-btn-view-full"
-                  @click="goToFullTracking(msg.trackingData.maHoaDon)"
+                    type="button"
+                    class="otc-btn-view-full"
+                    @click="goToFullTracking(msg.trackingData.maHoaDon)"
                 >
                   Xem chi tiết đơn hàng trên Web &rarr;
                 </button>
@@ -1481,22 +1581,22 @@ watch(() => currentClientUser.value, async (newVal) => {
                 <div v-for="p in msg.products" :key="p.id" class="product-mini-card">
                   <div class="card-img-wrap">
                     <img
-                      :src="p.anhDaiDien || '/placeholder-shirt.png'"
-                      :alt="p.tenSanPham"
-                      class="product-thumb"
-                      @error="(e) => e.target.src = 'https://placehold.co/200x200?text=FF+T-Shirt'"
+                        :src="resolveProductImageUrl(p.anhDaiDien)"
+                        :alt="p.tenSanPham"
+                        class="product-thumb"
+                        @error="(e) => e.target.src = NEUTRAL_PRODUCT_PLACEHOLDER"
                     />
                     <!-- Tag % giảm giá -->
                     <span
-                      v-if="p.coGiamGia || (p.phanTramGiam && Number(p.phanTramGiam) > 0) || (p.minGiaSauGiam && p.minGia && Number(p.minGiaSauGiam) < Number(p.minGia))"
-                      class="card-discount-tag"
+                        v-if="p.coGiamGia || (p.phanTramGiam && Number(p.phanTramGiam) > 0) || (p.minGiaSauGiam && p.minGia && Number(p.minGiaSauGiam) < Number(p.minGia))"
+                        class="card-discount-tag"
                     >
                       -{{ Math.round(p.phanTramGiam || ((p.minGia - p.minGiaSauGiam) / p.minGia * 100) || 20) }}%
                     </span>
                   </div>
                   <div class="card-info">
                     <div class="card-brand">{{ p.tenThuongHieu || 'FF T-SHIRT' }}</div>
-                    
+
                     <!-- Tên đợt giảm giá đang hoạt động -->
                     <div v-if="p.tenDotGiamGia" class="card-campaign-badge" :title="p.tenDotGiamGia">
                       🏷️ {{ p.tenDotGiamGia }}
@@ -1512,8 +1612,8 @@ watch(() => currentClientUser.value, async (newVal) => {
                       </span>
                       <!-- Giá gốc (gạch ngang) -->
                       <span
-                        v-if="p.coGiamGia || (p.minGiaSauGiam && p.minGia && Number(p.minGiaSauGiam) < Number(p.minGia))"
-                        class="card-old-price"
+                          v-if="p.coGiamGia || (p.minGiaSauGiam && p.minGia && Number(p.minGiaSauGiam) < Number(p.minGia))"
+                          class="card-old-price"
                       >
                         {{ formatCurrency(p.minGia || 250000) }}
                       </span>
@@ -1529,15 +1629,15 @@ watch(() => currentClientUser.value, async (newVal) => {
 
             <!-- Các nút hành động nhanh dạng dọc dưới tin nhắn (chuẩn Ảnh 2, không có đổi trả) -->
             <div
-              v-if="msg.actions && msg.actions.length > 0 && conversationStatus !== 2 && conversationStatus !== 0"
-              class="actions-vertical-list"
+                v-if="msg.actions && msg.actions.length > 0 && conversationStatus !== 2 && conversationStatus !== 0"
+                class="actions-vertical-list"
             >
               <button
-                v-for="(act, idx) in msg.actions"
-                :key="idx"
-                type="button"
-                class="action-item-pill"
-                @click="handleActionClick(act)"
+                  v-for="(act, idx) in msg.actions"
+                  :key="idx"
+                  type="button"
+                  class="action-item-pill"
+                  @click="handleActionClick(act)"
               >
                 {{ act.text }}
               </button>
@@ -1548,7 +1648,7 @@ watch(() => currentClientUser.value, async (newVal) => {
         <!-- Trạng thái đang gõ (AI Bot hoặc Chuyên viên tư vấn kiểu Zalo) -->
         <div v-if="isTyping || staffIsTyping" class="message-row bot zalo-typing-row">
           <div class="sender-header-tag">
-            <span>{{ staffIsTyping ? (assignedStaffName || 'Chuyên viên tư vấn') : 'Tư vấn FF T-Shirt' }} đang soạn tin...</span>
+            <span>{{ staffIsTyping ? `${assignedStaffName || 'Chuyên viên tư vấn'} đang soạn tin...` : `Tư vấn FF T-Shirt ${aiTypingLabel}` }}</span>
           </div>
           <div class="zalo-typing-bubble">
             <span class="z-dot"></span>
@@ -1575,15 +1675,15 @@ watch(() => currentClientUser.value, async (newVal) => {
           <div class="rf-stars-picker">
             <div class="rf-stars-buttons">
               <button
-                v-for="s in 5"
-                :key="s"
-                type="button"
-                class="rf-star-btn"
-                :class="{ active: s <= (hoverScore || ratingScore) }"
-                @mouseenter="hoverScore = s"
-                @mouseleave="hoverScore = 0"
-                @click="ratingScore = s"
-                :title="s + ' sao'"
+                  v-for="s in 5"
+                  :key="s"
+                  type="button"
+                  class="rf-star-btn"
+                  :class="{ active: s <= (hoverScore || ratingScore) }"
+                  @mouseenter="hoverScore = s"
+                  @mouseleave="hoverScore = 0"
+                  @click="ratingScore = s"
+                  :title="s + ' sao'"
               >★</button>
             </div>
             <span class="rf-star-label">{{ getRatingLabel(hoverScore || ratingScore) }}</span>
@@ -1592,19 +1692,19 @@ watch(() => currentClientUser.value, async (newVal) => {
           <!-- Nhập nhận xét -->
           <div class="rf-input-box">
             <textarea
-              v-model="ratingComment"
-              rows="2"
-              class="rf-textarea"
-              placeholder="Nhập cảm nhận của bạn (tùy chọn)..."
+                v-model="ratingComment"
+                rows="2"
+                class="rf-textarea"
+                placeholder="Nhập cảm nhận của bạn (tùy chọn)..."
             ></textarea>
           </div>
 
           <!-- Nút gửi đánh giá -->
           <button
-            type="button"
-            class="rf-submit-btn"
-            :disabled="isSubmittingRating"
-            @click="submitRating"
+              type="button"
+              class="rf-submit-btn"
+              :disabled="isSubmittingRating"
+              @click="submitRating"
           >
             <span v-if="isSubmittingRating">Đang gửi đánh giá...</span>
             <span v-else>Gửi đánh giá</span>
@@ -1637,19 +1737,19 @@ watch(() => currentClientUser.value, async (newVal) => {
         <!-- Khi phiên đang hoạt động hoặc chờ nhận: Form nhập tin nhắn -->
         <form v-else @submit.prevent="handleSend" class="input-form">
           <input
-            v-model="inputMessage"
-            type="text"
-            :placeholder="conversationStatus === 2 ? 'Đang chờ nhân viên tiếp nhận cuộc trò chuyện...' : 'Nhập câu hỏi về sản phẩm, size hoặc khuyến mãi...'"
-            class="chat-input"
-            :disabled="conversationStatus === 2"
-            @input="onClientInput"
-            @focus="onClientInput"
-            @blur="onClientBlur"
+              v-model="inputMessage"
+              type="text"
+              :placeholder="conversationStatus === 2 ? 'Đang chờ nhân viên tiếp nhận cuộc trò chuyện...' : 'Nhập câu hỏi về sản phẩm, size hoặc khuyến mãi...'"
+              class="chat-input"
+              :disabled="conversationStatus === 2"
+              @input="onClientInput"
+              @focus="onClientInput"
+              @blur="onClientBlur"
           />
           <button
-            type="submit"
-            class="btn-send"
-            :disabled="!inputMessage.trim() || conversationStatus === 2"
+              type="submit"
+              class="btn-send"
+              :disabled="!inputMessage.trim() || conversationStatus === 2"
           >
             Gửi
           </button>
@@ -1659,9 +1759,9 @@ watch(() => currentClientUser.value, async (newVal) => {
 
     <!-- Modal Đăng nhập khi khách chưa đăng nhập bấm Gặp nhân viên -->
     <ModalDangNhap
-      v-if="showLoginModal"
-      @close="showLoginModal = false"
-      @login-success="onLoginSuccess"
+        v-if="showLoginModal"
+        @close="showLoginModal = false"
+        @login-success="onLoginSuccess"
     />
   </div>
 </template>
@@ -1744,6 +1844,36 @@ watch(() => currentClientUser.value, async (newVal) => {
   animation: slideUp 0.22s ease-out;
 }
 
+@media (max-width: 640px) {
+  .chat-widget-root {
+    right: max(8px, env(safe-area-inset-right));
+    bottom: max(8px, env(safe-area-inset-bottom));
+  }
+
+  .chat-window-box {
+    position: fixed;
+    left: 8px;
+    right: 8px;
+    bottom: max(8px, env(safe-area-inset-bottom));
+    width: auto;
+    max-width: none;
+    height: min(680px, calc(100dvh - 16px));
+    max-height: calc(100dvh - 16px);
+    border-radius: 16px;
+  }
+}
+
+@media (max-width: 390px) {
+  .chat-window-box {
+    left: 4px;
+    right: 4px;
+    bottom: max(4px, env(safe-area-inset-bottom));
+    height: calc(100dvh - 8px);
+    max-height: calc(100dvh - 8px);
+    border-radius: 14px;
+  }
+}
+
 @keyframes slideUp {
   from {
     opacity: 0;
@@ -1800,18 +1930,55 @@ watch(() => currentClientUser.value, async (newVal) => {
 .btn-collapse {
   background: #f1f5f9;
   border: none;
-  font-size: 12px;
-  font-weight: 500;
+  width: 30px;
+  height: 30px;
+  font-size: 22px;
+  line-height: 1;
+  font-weight: 400;
   color: #475569;
   cursor: pointer;
-  padding: 4px 10px;
-  border-radius: 6px;
+  padding: 0;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   transition: all 0.15s;
 }
 
 .btn-collapse:hover {
   background: #e2e8f0;
   color: #0f172a;
+}
+
+.chat-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.btn-meet-agent {
+  height: 30px;
+  padding: 0 11px;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  background: #ffffff;
+  color: #334155;
+  font-size: 12px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.btn-meet-agent:hover {
+  color: #1d4ed8;
+  border-color: #93c5fd;
+  background: #eff6ff;
 }
 
 /* Chat Body */
@@ -2322,7 +2489,7 @@ watch(() => currentClientUser.value, async (newVal) => {
   40% { transform: translateY(-5px); }
 }
 
-/* Thanh đếm ngược cảnh báo 2 phút sắp tự động đóng */
+/* Thanh đếm ngược 10 giây sắp tự động đóng */
 .countdown-warning-banner {
   display: flex;
   align-items: center;
@@ -2430,7 +2597,7 @@ watch(() => currentClientUser.value, async (newVal) => {
   text-overflow: ellipsis;
 }
 
-/* Cảnh báo timeout 2 phút */
+/* Cảnh báo khách chưa phản hồi */
 .warning-timeout-bubble {
   background: #fbf7ee !important;
   color: #496883 !important;
@@ -2438,6 +2605,36 @@ watch(() => currentClientUser.value, async (newVal) => {
   font-weight: 600 !important;
   box-shadow: 0 2px 8px rgba(73, 104, 131, 0.12);
   animation: pulseWarning 2s infinite ease-in-out;
+}
+
+.auto-closed-bubble {
+  position: relative;
+  background: linear-gradient(135deg, #eef6ff 0%, #f5f9ff 100%) !important;
+  color: #274c6b !important;
+  border: 1px solid #b9d3ea !important;
+  border-left: 4px solid #496883 !important;
+  border-radius: 12px !important;
+  padding: 12px 14px 12px 38px !important;
+  text-align: left !important;
+  font-weight: 600 !important;
+  line-height: 1.55 !important;
+  box-shadow: 0 4px 14px rgba(73, 104, 131, 0.13) !important;
+}
+
+.auto-closed-bubble::before {
+  content: '✓';
+  position: absolute;
+  left: 13px;
+  top: 12px;
+  width: 17px;
+  height: 17px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: #496883;
+  color: #fff;
+  font-size: 10px;
+  font-weight: 800;
 }
 
 @keyframes pulseWarning {

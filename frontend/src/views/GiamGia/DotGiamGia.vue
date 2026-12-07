@@ -251,16 +251,7 @@
                 title="Trang trước"
             >‹</button>
 
-            <button
-                v-for="p in visiblePages"
-                :key="p"
-                class="pg-btn-box"
-                :class="{ 'pg-active': p === currentPage }"
-                :disabled="loading"
-                @click="goToPage(p)"
-            >
-              {{ p }}
-            </button>
+            <AdminPageNumbers :current="currentPage" :total="totalPages" one-based :disabled="loading" @select="goToPage" />
 
             <button
                 class="pg-btn-box"
@@ -568,7 +559,7 @@
                 @click="productCurrentPage--"
                 title="Trang trước"
               >‹</button>
-              <span class="active-page-num" title="Trang hiện tại / Tổng số trang">{{ productCurrentPage }} / {{ sourceTotalPages }}</span>
+              <AdminPageNumbers :current="productCurrentPage" :total="sourceTotalPages" one-based @select="page => productCurrentPage = page" />
               <button
                 class="btn-nav-arrow"
                 :disabled="productCurrentPage >= sourceTotalPages"
@@ -729,7 +720,7 @@
               @click="variantCurrentPage--"
               title="Trang trước"
             >‹</button>
-            <span class="active-page-num" title="Trang hiện tại / Tổng số trang">{{ variantCurrentPage }} / {{ variantTotalPages }}</span>
+            <AdminPageNumbers :current="variantCurrentPage" :total="variantTotalPages" one-based @select="page => variantCurrentPage = page" />
             <button
               class="btn-nav-arrow"
               :disabled="variantCurrentPage >= variantTotalPages"
@@ -1086,8 +1077,7 @@ const formatVariantImageUrl = (url) => {
   }
   if (!cleanUrl) return defaultVariantSvg
   if (cleanUrl.startsWith('data:') || cleanUrl.startsWith('http://') || cleanUrl.startsWith('https://')) return cleanUrl
-  const origin = (typeof window !== 'undefined' && window.location.hostname) ? `http://${window.location.hostname}:8080` : 'http://localhost:8080'
-  return `${origin}${cleanUrl.startsWith('/') ? '' : '/'}${cleanUrl}`
+  return `${cleanUrl.startsWith('/') ? '' : '/'}${cleanUrl}`
 }
 
 // Ảnh sản phẩm mặc định chuẩn áo phông
@@ -1119,9 +1109,9 @@ const resolveImageUrl = (url, fallbackId, fallbackCode) => {
     return trimmed
   }
   if (trimmed.startsWith('/')) {
-    return `http://localhost:8080${trimmed}`
+    return trimmed
   }
-  return `http://localhost:8080/${trimmed}`
+  return `/${trimmed}`
 }
 
 const getProductImage = (item) => {
@@ -2756,7 +2746,9 @@ const fetchRealProductsFromDB = async () => {
           if (varRes.data && varRes.data.length > 0) {
             variants = varRes.data.map(v => ({
               id: v.id,
-              maBienThe: v.maChiTietSanPham || ('CTSP' + v.id),
+              maBienThe: (v.maChiTietSanPham && !/^CTSP\d{8,}(_\d+)?$/i.test(String(v.maChiTietSanPham).trim()))
+                ? v.maChiTietSanPham
+                : `CTSP${String(v.id || 1).padStart(2, '0')}`,
               mauSac: v.tenMauSac || v.idMauSac?.tenMauSac || 'Đen',
               kichCo: v.tenKichCo || v.idKichCo?.tenKichCo || 'M',
               gia: v.giaBan || 199000,

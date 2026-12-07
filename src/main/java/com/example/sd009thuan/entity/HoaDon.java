@@ -267,6 +267,31 @@ public class HoaDon {
         this.maVanDon = maVanDon;
     }
 
+    // Số lần khách hàng online sửa thông tin nhận đơn (tối đa 1 lần)
+    @Transient
+    private Integer soLanSuaThongTin;
+
+    @JsonProperty("soLanSuaThongTin")
+    public Integer getSoLanSuaThongTin() {
+        if (this.soLanSuaThongTin != null) {
+            return this.soLanSuaThongTin;
+        }
+        if (this.ghiChu != null && this.ghiChu.contains("[DA_SUA_THONG_TIN]")) {
+            return 1;
+        }
+        return 0;
+    }
+
+    public void setSoLanSuaThongTin(Integer soLanSuaThongTin) {
+        this.soLanSuaThongTin = soLanSuaThongTin;
+    }
+
+    // Nhân viên được sửa thông tin nhận hàng 1 lần riêng, không làm mất lượt của khách.
+    @JsonProperty("soLanNhanVienSuaThongTin")
+    public Integer getSoLanNhanVienSuaThongTin() {
+        return this.ghiChu != null && this.ghiChu.contains("[NV_DA_SUA_THONG_TIN]") ? 1 : 0;
+    }
+
     // Chi tiết hóa đơn
     @JsonIgnore
     @OneToMany(mappedBy = "idHoaDon", cascade = CascadeType.ALL, orphanRemoval = true)
@@ -494,21 +519,87 @@ public class HoaDon {
     public String getPhuongThucThanhToan() {
         if (this.ghiChu != null) {
             String upper = this.ghiChu.toUpperCase();
+            if (upper.contains("KẾT HỢP") || upper.contains("KET_HOP")) {
+                return "Kết hợp";
+            }
             if (upper.contains("VNPAY")) {
                 return "Cổng thanh toán VNPAY";
             }
-            if (upper.contains("COD")) {
+            if (upper.contains("MOMO")) {
+                return "Ví MoMo";
+            }
+            if (upper.contains("VIETQR")) {
+                return "Chuyển khoản VietQR";
+            }
+            if (upper.contains("COD") || upper.contains("NHẬN HÀNG") || upper.contains("THANH TOÁN KHI NHẬN HÀNG")) {
                 return "Thanh toán khi nhận hàng (COD)";
             }
         }
         if (this.hinhThucThanhToan != null && !this.hinhThucThanhToan.isEmpty()) {
+            boolean hasCash = false;
+            boolean hasTransfer = false;
+            for (HinhThucThanhToan httt : this.hinhThucThanhToan) {
+                if (httt.getIdPhuongThuc() != null && httt.getIdPhuongThuc().getTenPhuongThuc() != null) {
+                    String pt = httt.getIdPhuongThuc().getTenPhuongThuc().toLowerCase();
+                    if (pt.contains("tiền mặt") || pt.contains("tien mat") || pt.contains("cash")) {
+                        hasCash = true;
+                    }
+                    if (pt.contains("chuyển khoản") || pt.contains("ngân hàng") || pt.contains("qr") || pt.contains("vnpay")) {
+                        hasTransfer = true;
+                    }
+                }
+            }
+            if (hasCash && hasTransfer) {
+                return "Kết hợp";
+            }
+            if (hasTransfer) {
+                return "Chuyển khoản";
+            }
+            if (hasCash) {
+                if (Integer.valueOf(2).equals(this.loaiDon)) {
+                    return "Thanh toán khi nhận hàng (COD)";
+                }
+                return "Tiền mặt";
+            }
             for (HinhThucThanhToan httt : this.hinhThucThanhToan) {
                 if (httt.getIdPhuongThuc() != null && httt.getIdPhuongThuc().getTenPhuongThuc() != null) {
                     return httt.getIdPhuongThuc().getTenPhuongThuc();
                 }
             }
         }
-        return "Thanh toán khi nhận hàng (COD)";
+        if (this.ghiChu != null) {
+            String lower = this.ghiChu.toLowerCase();
+            if (lower.contains("chuyển khoản") || lower.contains("vietqr") || lower.contains("chuyen khoan")) {
+                return "Chuyển khoản";
+            }
+            if (lower.contains("cod") || lower.contains("nhận hàng")) {
+                return "Thanh toán khi nhận hàng (COD)";
+            }
+        }
+        if (this.lichSuHoaDons != null) {
+            for (LichSuHoaDon history : this.lichSuHoaDons) {
+                String text = history != null && history.getGhiChu() != null ? history.getGhiChu().toUpperCase() : "";
+                if (text.contains("MOMO")) return "Ví MoMo";
+                if (text.contains("VIETQR") || text.contains("CHUYỂN KHOẢN")) return "Chuyển khoản VietQR";
+                if (text.contains("VNPAY")) return "Cổng thanh toán VNPAY";
+                if (text.contains("HÌNH THỨC: COD") || text.contains("PHƯƠNG THỨC: COD")) return "Thanh toán khi nhận hàng (COD)";
+            }
+        }
+        return Integer.valueOf(1).equals(this.loaiDon) ? "Tiền mặt" : "Thanh toán khi nhận hàng (COD)";
+    }
+
+    @JsonProperty("paymentExpiresAt")
+    public Long getPaymentExpiresAt() {
+        if (this.ghiChu != null) {
+            java.util.regex.Matcher matcher = java.util.regex.Pattern
+                    .compile("\\[PAYMENT_EXPIRES_AT:(\\d+)]", java.util.regex.Pattern.CASE_INSENSITIVE)
+                    .matcher(this.ghiChu);
+            if (matcher.find()) {
+                try { return Long.parseLong(matcher.group(1)); }
+                catch (Exception ignored) {}
+            }
+        }
+        return this.ngayTao != null ? this.ngayTao.plusSeconds(300).toEpochMilli() : null;
     }
 
     @JsonProperty("isVnPay")

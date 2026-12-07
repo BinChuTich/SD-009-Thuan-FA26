@@ -412,14 +412,7 @@
               title="Trang trước"
           >‹</button>
 
-          <button
-              v-for="p in visiblePages"
-              :key="p"
-              :class="['pg-box', { active: pageData.number === p }]"
-              @click="changePage(p)"
-          >
-            {{ p + 1 }}
-          </button>
+          <AdminPageNumbers :current="pageData.number" :total="pageData.totalPages" @select="changePage" />
 
           <button
               class="pg-box"
@@ -935,7 +928,11 @@ const openProductDetail = async (item) => {
       detailModal.value.product = prodRes.data
     }
     if (varRes && varRes.data) {
-      detailModal.value.variants = varRes.data || []
+      detailModal.value.variants = (varRes.data || []).map(v => {
+        const rawCode = String(v.maChiTietSanPham || '').trim()
+        const cleanCode = rawCode
+        return { ...v, maChiTietSanPham: cleanCode }
+      })
     }
   } catch (err) {
     console.error('Lỗi tải chi tiết sản phẩm:', err)

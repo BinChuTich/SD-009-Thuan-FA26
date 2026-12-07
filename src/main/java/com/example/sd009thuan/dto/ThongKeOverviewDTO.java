@@ -101,6 +101,8 @@ public class ThongKeOverviewDTO {
         private Integer loaiDon;
         private BigDecimal tongTien;
         private BigDecimal tienSauGiamGia;
+        private BigDecimal phiVanChuyen;
+        private BigDecimal doanhThuThuan;
         private String hinhThucThanhToan;
         private Integer trangThai;
         private Integer trangThaiThanhToan;
@@ -126,6 +128,10 @@ public class ThongKeOverviewDTO {
         public void setTongTien(BigDecimal tongTien) { this.tongTien = tongTien; }
         public BigDecimal getTienSauGiamGia() { return tienSauGiamGia; }
         public void setTienSauGiamGia(BigDecimal tienSauGiamGia) { this.tienSauGiamGia = tienSauGiamGia; }
+        public BigDecimal getPhiVanChuyen() { return phiVanChuyen; }
+        public void setPhiVanChuyen(BigDecimal phiVanChuyen) { this.phiVanChuyen = phiVanChuyen; }
+        public BigDecimal getDoanhThuThuan() { return doanhThuThuan; }
+        public void setDoanhThuThuan(BigDecimal doanhThuThuan) { this.doanhThuThuan = doanhThuThuan; }
         public String getHinhThucThanhToan() { return hinhThucThanhToan; }
         public void setHinhThucThanhToan(String hinhThucThanhToan) { this.hinhThucThanhToan = hinhThucThanhToan; }
         public Integer getTrangThai() { return trangThai; }
@@ -145,6 +151,8 @@ public class ThongKeOverviewDTO {
     // ==========================================
     public static class KpiDTO {
         private BigDecimal totalRevenue;
+        private BigDecimal expectedRevenue;
+        private long expectedOrders;
         private BigDecimal cashRevenue;
         private BigDecimal transferRevenue;
         private long totalOrders;
@@ -157,6 +165,8 @@ public class ThongKeOverviewDTO {
         public KpiDTO() {
             super();
             this.totalRevenue = BigDecimal.ZERO;
+            this.expectedRevenue = BigDecimal.ZERO;
+            this.expectedOrders = 0;
             this.cashRevenue = BigDecimal.ZERO;
             this.transferRevenue = BigDecimal.ZERO;
             this.totalOrders = 0;
@@ -171,6 +181,8 @@ public class ThongKeOverviewDTO {
                       long totalOrders, BigDecimal aov, long totalItemsSold) {
             super();
             this.totalRevenue = totalRevenue != null ? totalRevenue : BigDecimal.ZERO;
+            this.expectedRevenue = BigDecimal.ZERO;
+            this.expectedOrders = 0;
             this.cashRevenue = cashRevenue != null ? cashRevenue : BigDecimal.ZERO;
             this.transferRevenue = transferRevenue != null ? transferRevenue : BigDecimal.ZERO;
             this.totalOrders = totalOrders;
@@ -211,6 +223,30 @@ public class ThongKeOverviewDTO {
 
         public void setTotalRevenue(BigDecimal totalRevenue) {
             this.totalRevenue = totalRevenue;
+        }
+
+        public BigDecimal getActualRevenue() {
+            return totalRevenue != null ? totalRevenue : BigDecimal.ZERO;
+        }
+
+        public void setActualRevenue(BigDecimal actualRevenue) {
+            this.totalRevenue = actualRevenue;
+        }
+
+        public BigDecimal getExpectedRevenue() {
+            return expectedRevenue != null ? expectedRevenue : BigDecimal.ZERO;
+        }
+
+        public void setExpectedRevenue(BigDecimal expectedRevenue) {
+            this.expectedRevenue = expectedRevenue;
+        }
+
+        public long getExpectedOrders() {
+            return expectedOrders;
+        }
+
+        public void setExpectedOrders(long expectedOrders) {
+            this.expectedOrders = expectedOrders;
         }
 
         public BigDecimal getCashRevenue() {

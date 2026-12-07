@@ -7,9 +7,13 @@ import GioHang from '@/views/GioHang.vue'
 import ThanhToan from '@/views/ThanhToan.vue'
 import DonHang from '@/views/DonHang.vue'
 import TraCuuDonHang from '@/views/TraCuuDonHang.vue'
-import GoiY from '@/views/GoiY.vue'
+import GoiY from '@/views/GoiYThongMinh.vue'
 import LienHe from '@/views/LienHe.vue'
+import QuyDinhChiTiet from '@/views/QuyDinhChiTiet.vue'
 import VNPayReturn from '@/views/VNPayReturn.vue'
+import MomoTestPayment from '@/views/MomoTestPayment.vue'
+import TaiKhoan from '@/views/TaiKhoan.vue'
+import VietQrDemoPayment from '@/views/VietQrDemoPayment.vue'
 
 const routes = [
   {
@@ -47,6 +51,11 @@ const routes = [
     component: DonHang
   },
   {
+    path: '/tai-khoan',
+    name: 'TaiKhoan',
+    component: TaiKhoan
+  },
+  {
     path: '/tra-cuu',
     name: 'TraCuu',
     component: TraCuuDonHang
@@ -67,9 +76,24 @@ const routes = [
     component: LienHe
   },
   {
+    path: '/lien-he/quy-dinh/:slug',
+    name: 'QuyDinhChiTiet',
+    component: QuyDinhChiTiet
+  },
+  {
     path: '/thanh-toan/vnpay-return',
     name: 'VNPayReturn',
     component: VNPayReturn
+  },
+  {
+    path: '/thanh-toan/momo-test',
+    name: 'MomoTestPayment',
+    component: MomoTestPayment
+  },
+  {
+    path: '/thanh-toan/vietqr-demo',
+    name: 'VietQrDemoPayment',
+    component: VietQrDemoPayment
   }
 ]
 

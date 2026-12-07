@@ -1943,7 +1943,7 @@ const openAddVariantModal = () => {
     saving: false,
     data: {
       id: null,
-      maChiTietSanPham: `CTSP${String(nextIdx).padStart(3, '0')}`,
+      maChiTietSanPham: `CTSP${String(nextIdx).padStart(2, '0')}`,
       idMauSac: attributes.value.mauSac?.[0]?.id || '',
       idKichCo: attributes.value.kichCo?.[0]?.id || '',
       soLuong: 0,
@@ -2425,7 +2425,7 @@ const submitForm = async (xacNhanGop = false) => {
                 soLuong: Number(v.soLuong || 0),
                 giaBan: Number(v.giaBan || 0),
                 trangThai: Number(v.trangThai ?? 1),
-                anhDaiDien: v.anhDaiDien || colorImages.value[v.idMauSac] || undefined,
+                anhDaiDien: colorImages.value[v.idMauSac] || v.anhDaiDien || undefined,
                 nguoiThaoTac: 'Admin'
               })
             } catch (vErr) {
@@ -2482,7 +2482,7 @@ const submitForm = async (xacNhanGop = false) => {
         soLuong: v.soLuong || 0,
         giaBan: v.giaBan || 0,
         trangThai: 1, // Auto kinh doanh
-        anhDaiDien: v.anhDaiDien || colorImages.value[v.idMauSac] || undefined
+        anhDaiDien: colorImages.value[v.idMauSac] || v.anhDaiDien || undefined
       }))
 
       try {
@@ -2558,10 +2558,12 @@ const loadProductDetails = async (id) => {
         variantsList.value = varRes.data.map(item => {
           const colorObj = attributes.value.mauSac?.find(c => c.id === item.idMauSac)
           const sizeObj = attributes.value.kichCo?.find(s => s.id === item.idKichCo)
+          const rawCode = String(item.maChiTietSanPham || '').trim()
+          const cleanCode = rawCode
           return {
             key: `${item.idMauSac}_${item.idKichCo}`,
             id: item.id,
-            maChiTietSanPham: item.maChiTietSanPham || '',
+            maChiTietSanPham: cleanCode,
             idMauSac: item.idMauSac,
             tenMauSac: item.tenMauSac || colorObj?.tenMauSac || '',
             maHex: item.maHex || colorObj?.maHex || '',

@@ -11,6 +11,8 @@ import Select2Combobox from '@/components/Select2Combobox.vue'
 import { generateQrDataUrl, generateQrSvg } from '@/utils/qrcode.js'
 
 import { getCurrentUser } from '@/utils/auth.js'
+import RefundOrderModal from '@/components/RefundOrderModal.vue'
+import ModalNhanVienSuaDiaChiDon from '@/components/ModalNhanVienSuaDiaChiDon.vue'
 
 
 
@@ -58,6 +60,9 @@ const orderLogs = ref([])
 
 const isOrderOutOfStock = ref(false)
 const stockCheckResult = ref(null)
+const showRefundModal = ref(false)
+const refundingOrder = ref(false)
+const showStaffAddressModal = ref(false)
 
 const checkOrderStock = async (id) => {
   if (!id) return
@@ -68,15 +73,17 @@ const checkOrderStock = async (id) => {
       isOrderOutOfStock.value = res.data.duHang === false
       if (res.data.items && Array.isArray(res.data.items)) {
         res.data.items.forEach(stockItem => {
+          const chiTietId = stockItem.chiTietId ?? stockItem.idChiTietHoaDon
+          const variantId = stockItem.variantId ?? stockItem.idChiTietSanPham
           const item = (invoiceData.value.items || []).find(it =>
-            (it.id && it.id === stockItem.idChiTietHoaDon) ||
-            (it.idChiTietSanPham && it.idChiTietSanPham === stockItem.idChiTietSanPham) ||
-            (it.variantCode && stockItem.maChiTietSanPham && it.variantCode === stockItem.maChiTietSanPham)
+              (it.id && chiTietId && it.id === chiTietId) ||
+              (it.idChiTietSanPham && variantId && it.idChiTietSanPham === variantId) ||
+              (it.variantCode && stockItem.maChiTietSanPham && it.variantCode === stockItem.maChiTietSanPham)
           )
           if (item) {
             item.soLuongTon = stockItem.soLuongTon
-            item.hetHang = stockItem.hetHang
-            item.duHang = stockItem.duHang
+            item.hetHang = Boolean(stockItem.hetHang)
+            item.duHang = stockItem.duHang !== undefined ? stockItem.duHang : !stockItem.hetHang
           }
         })
       }
@@ -414,6 +421,8 @@ const createDefaultInvoice = (code) => ({
 
   status: 1,
 
+  trangThaiThanhToan: 0,
+
   statusBadge: 'Chờ xác nhận',
 
   currentStepIndex: 1,
@@ -437,6 +446,8 @@ const createDefaultInvoice = (code) => ({
   ],
 
   customer: {
+
+    id: null,
 
     name: 'Khách lẻ',
 
@@ -526,6 +537,8 @@ const createDefaultInvoice = (code) => ({
 
   items: []
 
+  ,staffAddressEditCount: 0
+
 })
 
 
@@ -554,15 +567,15 @@ const isDeliveryOrder = computed(() => {
 
   return isOnline
 
-    || receiveType.includes('giao hàng')
+      || receiveType.includes('giao hàng')
 
-    || receiveType.includes('tận nơi')
+      || receiveType.includes('tận nơi')
 
-    || (address !== '' && address !== '—' && address !== 'Bán tại quầy' && !address.toLowerCase().includes('tại quầy'))
+      || (address !== '' && address !== '—' && address !== 'Bán tại quầy' && !address.toLowerCase().includes('tại quầy'))
 
-    || (carrier !== '' && carrier !== '—' && carrier.toLowerCase() !== 'tại quầy')
+      || (carrier !== '' && carrier !== '—' && carrier.toLowerCase() !== 'tại quầy')
 
-    || shippingFee > 0
+      || shippingFee > 0
 
 })
 
@@ -580,25 +593,25 @@ const displayLoaiDon = computed(() => {
 })
 // old removed
 
-  /* const empCode = String(invoiceData.value.employee?.code || '').toUpperCase()
+/* const empCode = String(invoiceData.value.employee?.code || '').toUpperCase()
 
-  const empName = String(invoiceData.value.employee?.name || '')
+const empName = String(invoiceData.value.employee?.name || '')
 
-  const note = String(invoiceData.value.delivery?.note || '').toLowerCase()
+const note = String(invoiceData.value.delivery?.note || '').toLowerCase()
 
-  const loaiDon = Number(invoiceData.value.delivery?.loaiDon || invoiceData.value.loaiDon || 0)
+const loaiDon = Number(invoiceData.value.delivery?.loaiDon || invoiceData.value.loaiDon || 0)
 
 
 
-  const isStaff = empCode.startsWith('NV') || (empName && empName !== 'Đơn Online' && empName !== '---' && !empName.toLowerCase().includes('khách') && !empName.toLowerCase().includes('website')) || note.includes('pos') || note.includes('tại quầy')
+const isStaff = empCode.startsWith('NV') || (empName && empName !== 'Đơn Online' && empName !== '---' && !empName.toLowerCase().includes('khách') && !empName.toLowerCase().includes('website')) || note.includes('pos') || note.includes('tại quầy')
 
-  if (isStaff || loaiDon === 1) {
+if (isStaff || loaiDon === 1) {
 
-    return 'Tại quầy'
+  return 'Tại quầy'
 
-  }
+}
 
-  return 'Online' */ const _unused_end = () => ({
+return 'Online' */ const _unused_end = () => ({
 
 })
 
@@ -609,6 +622,66 @@ const displayLoaiDon = computed(() => {
 const isAtStore = computed(() => displayLoaiDon.value === 'Tại quầy')
 
 const isOnlineDelivery = computed(() => !isAtStore.value)
+
+const isPaidOrder = computed(() => {
+  return Number(invoiceData.value.trangThaiThanhToan) === 1 || invoiceData.value.paymentHistory?.status === 'Đã thanh toán'
+})
+
+const isUnpaidPrepaidOrder = computed(() => {
+  if (!isOnlineDelivery.value || isPaidOrder.value) return false
+  const paymentText = `${invoiceData.value.delivery?.note || ''} ${invoiceData.value.paymentHistory?.method || ''}`.toUpperCase()
+  return ['VIETQR', 'MOMO', 'VNPAY', 'CHUYỂN KHOẢN'].some(method => paymentText.includes(method))
+})
+
+const isPaidOnlineOutOfStock = computed(() => {
+  return Number(invoiceData.value.status) === 1 && isOnlineDelivery.value && isPaidOrder.value && isOrderOutOfStock.value
+})
+
+const isRefundedOrder = computed(() => {
+  if (Number(invoiceData.value.status) !== 6 || !isPaidOrder.value) return false
+  const noteText = String(invoiceData.value.delivery?.note || '').toLowerCase()
+  return noteText.includes('hoàn tiền') || orderLogs.value.some(l => String(l.action || l.ghiChu || '').toLowerCase().includes('hoàn tiền'))
+})
+
+const isTransferPaidOrder = computed(() => {
+  if (!isPaidOrder.value) return false
+  const method = String(invoiceData.value.paymentHistory?.method || '').toLowerCase()
+  const isCod = method.includes('cod') || method.includes('nhận hàng') || method.includes('tien mat') || method.includes('tiền mặt')
+  const isTransfer = method.includes('chuyển khoản') || method.includes('chuyen khoan') || method.includes('ngân hàng') || method.includes('momo') || method.includes('vnpay') || method.includes('vietqr') || method.includes('payos') || method.includes('qr')
+  return isTransfer && !isCod
+})
+
+const canRefundCancelledOrder = computed(() => {
+  return Number(invoiceData.value.status) === 6 &&
+      Number(invoiceData.value.loaiDon) === 2 &&
+      isTransferPaidOrder.value &&
+      !isRefundedOrder.value
+})
+
+const refundOutOfStockItems = computed(() => {
+  const apiItems = stockCheckResult.value?.items
+  if (Array.isArray(apiItems) && apiItems.length > 0) {
+    return apiItems
+        .filter(it => it.hetHang || Number(it.soLuongTon ?? 0) < Number(it.soLuongDat ?? 1))
+        .map(it => ({
+          chiTietId: it.chiTietId ?? it.idChiTietHoaDon,
+          variantId: it.variantId ?? it.idChiTietSanPham,
+          name: it.tenSanPham || 'Sản phẩm',
+          variantText: [it.tenMauSac, it.tenKichCo ? `Size ${it.tenKichCo}` : ''].filter(Boolean).join(' / '),
+          needed: Number(it.soLuongDat ?? 1),
+          available: Number(it.soLuongTon ?? 0)
+        }))
+  }
+  return (invoiceData.value.items || [])
+      .filter(it => it.hetHang || it.duHang === false || (it.soLuongTon != null && Number(it.soLuongTon) < Number(it.quantity ?? 1)))
+      .map(it => ({
+        id: it.id,
+        name: it.name || 'Sản phẩm',
+        variantText: [it.color && it.color !== '---' ? it.color : '', it.size && it.size !== '---' ? `Size ${it.size}` : ''].filter(Boolean).join(' / '),
+        needed: Number(it.quantity ?? 1),
+        available: Number(it.soLuongTon ?? 0)
+      }))
+})
 
 // Đơn hàng online nhưng xác nhận tại quầy hoặc có giao hàng thì vẫn có ĐẦY ĐỦ các trạng thái như đơn online.
 
@@ -629,6 +702,17 @@ const isOnlineWaitingConfirm = computed(() => {
   return !isPureStoreOrder.value && Number(invoiceData.value.status) === 1
 
 })
+
+const canStaffEditAddress = computed(() =>
+  isOnlineWaitingConfirm.value
+  && Number(invoiceData.value.loaiDon) === 2
+  && Number(invoiceData.value.staffAddressEditCount || 0) < 1
+)
+
+const handleStaffAddressUpdated = async () => {
+  showStaffAddressModal.value = false
+  await loadDetail(invoiceData.value.code || invoiceCode.value)
+}
 
 
 
@@ -813,7 +897,7 @@ const discountPercentText = computed(() => {
 
 
 
-// Tên hiển thị của phiếu giảm giá
+// Mã hiển thị của phiếu giảm giá
 
 const voucherDisplayName = computed(() => {
 
@@ -821,15 +905,15 @@ const voucherDisplayName = computed(() => {
 
   if (!v) return ''
 
-  const name = v.name || invoiceData.value.summary?.voucherName || ''
+  const code = v.code || ''
 
-  if (!name || name === '—' || name === 'Không sử dụng' || name === 'Phiếu giảm giá') {
+  if (!code || code === '—' || code === 'Không sử dụng' || code === 'Phiếu giảm giá' || code === 'VOUCHER') {
 
     return ''
 
   }
 
-  return name
+  return code
 
 })
 
@@ -947,6 +1031,19 @@ const getString = (...values) => {
 
   return ''
 
+}
+
+// Giữ đúng tên phương thức mà khách đã chọn cho đơn online, không gom tất cả
+// giao dịch điện tử về nhãn chung "Chuyển khoản".
+const resolveOnlinePaymentMethod = (...sources) => {
+  const text = sources.filter(Boolean).join(' ').toUpperCase()
+  if (text.includes('MOMO')) return 'Ví MoMo'
+  if (text.includes('VIETQR')) return 'Chuyển khoản VietQR (Napas 247)'
+  if (text.includes('VNPAY')) return 'Cổng thanh toán VNPAY'
+  if (text.includes('COD') || text.includes('THANH TOÁN KHI NHẬN HÀNG') || text.includes('NHẬN HÀNG')) {
+    return 'Thanh toán khi nhận hàng (COD)'
+  }
+  return ''
 }
 
 
@@ -1562,10 +1659,23 @@ const mapInvoiceItem = (item, index) => {
   const exactProductCode = getString(product['maSanPham'], variant['maSanPham'], raw['maSanPham'], '')
 
   const origPrice = getNumber(raw['giaBanGoc'], variant['giaBan'], raw['giaBan'], price)
+  const calculatedDiscountPercent = origPrice > price && origPrice > 0
+      ? Math.round(((origPrice - price) / origPrice) * 100)
+      : 0
+  const providedDiscountPercent = getNumber(
+      raw['phanTramGiam'],
+      raw['phanTramGiamGia'],
+      raw['discountPercent']
+  )
+  const discountPercent = providedDiscountPercent > 0
+      ? providedDiscountPercent
+      : calculatedDiscountPercent
 
   return {
 
     id: raw['id'] || (index + 1),
+
+    idChiTietSanPham: variantId || null,
 
     code: exactProductCode || exactVariantCode || productCode,
 
@@ -1582,6 +1692,8 @@ const mapInvoiceItem = (item, index) => {
     quantity,
 
     originalPrice: origPrice,
+
+    discountPercent,
 
     price,
 
@@ -1689,11 +1801,11 @@ const loadDetail = async (identifier) => {
     const rawCustomerCode = getString(khachHangObj['maKhachHang'], data['maKhachHang'], customerCatalog['code'], '')
 
     let extractedEmail = getString(
-      data['email'],
-      data['emailKhachHang'],
-      khachHangObj['email'],
-      data['customerEmail'],
-      customerCatalog['email']
+        data['email'],
+        data['emailKhachHang'],
+        khachHangObj['email'],
+        data['customerEmail'],
+        customerCatalog['email']
     )
     if ((!extractedEmail || extractedEmail === '---' || extractedEmail === '—') && data['ghiChu']) {
       const emailTagMatch = String(data['ghiChu']).match(/\[EMAIL:\s*([^\]]+)\]/i)
@@ -1710,6 +1822,8 @@ const loadDetail = async (identifier) => {
 
 
     invoiceData.value.customer = {
+
+      id: khachHangObj['id'] || (typeof data['idKhachHang'] !== 'object' ? data['idKhachHang'] : null),
 
       name: rawCustomerName !== 'Khách lẻ' ? rawCustomerName : (customerCatalog['name'] || 'Khách lẻ'),
 
@@ -1750,13 +1864,13 @@ const loadDetail = async (identifier) => {
     } else {
       employeeName = nhanVienObj['tenNhanVien']
 
-        || (data['nguoiTao'] && !data['nguoiTao'].includes('Nhân viên bán hàng') ? data['nguoiTao'] : null)
+          || (data['nguoiTao'] && !data['nguoiTao'].includes('Nhân viên bán hàng') ? data['nguoiTao'] : null)
 
-        || employeeCatalog['name']
+          || employeeCatalog['name']
 
-        || authStaffName
+          || authStaffName
 
-        || (Number(data['loaiDon']) === 1 ? (authStaffName || 'Nhân viên bán hàng') : '—')
+          || (Number(data['loaiDon']) === 1 ? (authStaffName || 'Nhân viên bán hàng') : '—')
       employeeCode = nhanVienObj['maNhanVien'] || employeeCatalog['code'] || (String(data['nguoiTao'] || '').toUpperCase().startsWith('NV') ? data['nguoiTao'] : '—')
     }
 
@@ -1878,6 +1992,8 @@ const loadDetail = async (identifier) => {
 
 
     invoiceData.value.loaiDon = isOnlineChannel ? 2 : (Number(data['loaiDon']) || 1)
+
+    invoiceData.value.staffAddressEditCount = Number(data['soLanNhanVienSuaThongTin'] || 0)
 
     invoiceData.value.delivery = {
 
@@ -2043,7 +2159,7 @@ const loadDetail = async (identifier) => {
 
       voucherDiscount: discount,
 
-      voucherName: voucherName || (hasVoucher ? voucherCode : ''),
+      voucherName: voucherCode || '',
 
       totalPayment
 
@@ -2055,7 +2171,9 @@ const loadDetail = async (identifier) => {
 
     const isPaid = paymentStatus === true || Number(paymentStatus) === 1
 
-    const defaultMethod = Number(data['loaiDon']) === 1 ? 'Tiền mặt' : 'Chuyển khoản ngân hàng'
+    invoiceData.value.trangThaiThanhToan = isPaid ? 1 : 0
+
+    const defaultMethod = Number(data['loaiDon']) === 1 ? 'Tiền mặt' : 'Thanh toán khi nhận hàng (COD)'
 
     const transCode = data['maGiaoDich'] || data['transactionCode'] || ''
 
@@ -2106,79 +2224,54 @@ const loadDetail = async (identifier) => {
 
 
         const hasCash = targetList.some(p => {
-
           const m = (p.method || '').toLowerCase()
-
-          return m.includes('tiền mặt') || m.includes('tien mat')
-
+          return m.includes('tiền mặt') || m.includes('tien mat') || m.includes('cash')
         })
-
         const hasTransfer = targetList.some(p => {
-
           const m = (p.method || '').toLowerCase()
-
-          return m.includes('chuyển khoản') || m.includes('ngân hàng') || m.includes('chuyen khoan') || m.includes('vnpay')
-
-        })
-
-
-
-        const transferFull = targetList.some(p => {
-
-          const m = (p.method || '').toLowerCase()
-
-          const isCk = m.includes('chuyển khoản') || m.includes('ngân hàng') || m.includes('chuyen khoan') || m.includes('vnpay')
-
-          return isCk && (Number(p.amount) >= totalPayment * 0.95 || (targetList.length >= 2 && Number(p.amount) === Number(targetList[0].amount)))
-
+          return m.includes('chuyển khoản') || m.includes('ngân hàng') || m.includes('chuyen khoan') || m.includes('vnpay') || m.includes('qr') || m.includes('vietqr')
         })
 
         const noteStr = String(data['ghiChu'] || data['note'] || '').toLowerCase()
-
-        const isExplicitCombinedNote = noteStr.includes('thanh toán kết hợp')
-
+        const isExplicitCombinedNote = noteStr.includes('thanh toán kết hợp') || noteStr.includes('kết hợp') || noteStr.includes('ket_hop')
         const rawPt = String(data['phuongThucThanhToan'] || data['hinhThucThanhToan'] || '').toLowerCase()
 
-
-
-        if (transferFull && !isExplicitCombinedNote && !rawPt.includes('kết hợp')) {
-
-          paymentMethodResolved = 'Chuyển khoản'
-
-        } else if (hasCash && hasTransfer && (isExplicitCombinedNote || rawPt.includes('kết hợp'))) {
-
+        if ((hasCash && hasTransfer) || isExplicitCombinedNote || rawPt.includes('kết hợp') || rawPt.includes('ket_hop')) {
           paymentMethodResolved = 'Kết hợp'
-
-        }
-
-
-
-        else if (hasTransfer) {
-
+        } else if (hasTransfer || rawPt.includes('chuyển khoản') || rawPt.includes('vietqr') || rawPt.includes('ngân hàng') || noteStr.includes('chuyển khoản') || noteStr.includes('vietqr')) {
           paymentMethodResolved = 'Chuyển khoản'
-
-        } else if (hasCash) {
-
-          paymentMethodResolved = 'Tiền mặt'
-
+        } else if (noteStr.includes('cod') || rawPt.includes('cod') || rawPt.includes('nhận hàng')) {
+          paymentMethodResolved = 'Thanh toán khi nhận hàng (COD)'
+        } else if (hasCash || rawPt.includes('tiền mặt')) {
+          paymentMethodResolved = (Number(data['loaiDon']) === 2) ? 'Thanh toán khi nhận hàng (COD)' : 'Tiền mặt'
         } else if (targetList.length > 0) {
-
-          { paymentMethodResolved = targetList[0].method || 'Chuyển khoản'
-
-          }
-
-
-
-
-
+          paymentMethodResolved = targetList[0].method || ((Number(data['loaiDon']) === 2) ? 'Thanh toán khi nhận hàng (COD)' : 'Tiền mặt')
         }
-
       }
-
     } catch (e) {
-
       console.warn('Không tải được danh sách thanh toán chi tiết:', e)
+    }
 
+    const noteStrFallback = String(data['ghiChu'] || data['note'] || '').toLowerCase()
+    const rawPtFallback = String(data['phuongThucThanhToan'] || data['hinhThucThanhToan'] || '').toLowerCase()
+    if (noteStrFallback.includes('thanh toán kết hợp') || noteStrFallback.includes('kết hợp') || noteStrFallback.includes('ket_hop') || rawPtFallback.includes('kết hợp') || rawPtFallback.includes('ket_hop')) {
+      paymentMethodResolved = 'Kết hợp'
+    } else if (noteStrFallback.includes('chuyển khoản') || noteStrFallback.includes('vietqr') || rawPtFallback.includes('chuyển khoản') || rawPtFallback.includes('vietqr')) {
+      paymentMethodResolved = 'Chuyển khoản'
+    } else if (noteStrFallback.includes('cod') || noteStrFallback.includes('nhận hàng') || rawPtFallback.includes('cod') || rawPtFallback.includes('nhận hàng')) {
+      paymentMethodResolved = 'Thanh toán khi nhận hàng (COD)'
+    }
+
+    const explicitOnlineMethod = resolveOnlinePaymentMethod(
+      data['ghiChu'],
+      data['note'],
+      data['phuongThucThanhToan'],
+      data['hinhThucThanhToan'],
+      transCode,
+      ...paymentTransactions.map(item => `${item.method || ''} ${item.code || ''}`)
+    )
+    if (isOnlineChannel && explicitOnlineMethod) {
+      paymentMethodResolved = explicitOnlineMethod
     }
 
 
@@ -2628,7 +2721,11 @@ const saveStatusChange = async (newStatusOverride = null, customNote = null, cus
 
 
     if (newStatus === 2 && isOrderOutOfStock.value) {
-      showToast('Không thể xác nhận đơn hàng vì sản phẩm trong kho không đủ hoặc đã hết hàng!', 'warning')
+      if (isOnlineDelivery.value && isPaidOrder.value) {
+        showRefundModal.value = true
+      } else {
+        showToast('Không thể xác nhận đơn hàng vì sản phẩm trong kho không đủ hoặc đã hết hàng!', 'warning')
+      }
       updatingStatus.value = false
       return
     }
@@ -2650,7 +2747,21 @@ const saveStatusChange = async (newStatusOverride = null, customNote = null, cus
         console.warn('Cập nhật theo ID /trang-thai thất bại, thử cập nhật thực thể:', err)
 
         if (err.response && err.response.status === 400) {
-          showToast(err.response?.data?.message || 'Không thể xác nhận đơn hàng do tồn kho không đủ!', 'warning')
+          const errMsg = String(err.response?.data?.message || '')
+          const isStockErr = newStatus === 2 && (
+              err.response?.data?.outOfStock === true ||
+              errMsg.toLowerCase().includes('không đủ số lượng') ||
+              errMsg.toLowerCase().includes('hết hàng')
+          )
+          if (isStockErr) {
+            await checkOrderStock(id)
+            if (isOnlineDelivery.value && isPaidOrder.value) {
+              showRefundModal.value = true
+              updatingStatus.value = false
+              return
+            }
+          }
+          showToast(errMsg || 'Không thể xác nhận đơn hàng do tồn kho không đủ!', 'warning')
           updatingStatus.value = false
           return
         }
@@ -2936,6 +3047,36 @@ const handleConfirmAccept = async () => {
 // Gửi lại email xác nhận đơn hàng chủ động
 
 const sendingEmail = ref(false)
+const sendingPaymentReminder = ref(false)
+
+const canSendPaymentReminder = computed(() => {
+  const method = String(invoiceData.value.paymentHistory?.method || '').toUpperCase()
+  const isPrepaid = method.includes('VIETQR') || method.includes('MOMO') || method.includes('VNPAY') || method.includes('CHUYỂN KHOẢN')
+  return Number(invoiceData.value.loaiDon) === 2
+    && Number(invoiceData.value.status) === 1
+    && !isPaidOrder.value
+    && isPrepaid
+})
+
+const handleSendPaymentReminder = async () => {
+  const id = invoiceId.value || invoiceData.value.id
+  const email = invoiceData.value.customer?.email
+  if (!id) return
+  if (!email || !email.includes('@')) {
+    showToast('Khách hàng chưa có địa chỉ email hợp lệ để gửi nhắc thanh toán!', 'warning')
+    return
+  }
+  sendingPaymentReminder.value = true
+  try {
+    await api.post(`/api/hoa-don/${id}/send-payment-reminder`, { email })
+    showToast(`Đã gửi email nhắc thanh toán tới ${email} thành công!`)
+    await loadDetail(invoiceData.value.code || invoiceCode.value)
+  } catch (e) {
+    showToast(e.response?.data?.message || 'Không thể gửi email nhắc thanh toán!', 'warning')
+  } finally {
+    sendingPaymentReminder.value = false
+  }
+}
 
 const handleSendConfirmationEmail = async (targetEmail = null) => {
 
@@ -3008,10 +3149,11 @@ const handleSendConfirmationEmail = async (targetEmail = null) => {
 
 
 // Bấm chuyển trạng thái tiếp theo từ nút / nốt tròn
+const checkingStockForConfirm = ref(false)
 
-const handleNextStatus = () => {
+const handleNextStatus = async () => {
 
-  if (!nextStatusInfo.value || updatingStatus.value) return
+  if (!nextStatusInfo.value || updatingStatus.value || refundingOrder.value || checkingStockForConfirm.value) return
 
   const info = nextStatusInfo.value
 
@@ -3019,8 +3161,28 @@ const handleNextStatus = () => {
 
   const isConfirming = cur === 1 || info.nextStatus === 2
 
+  if (isConfirming && isUnpaidPrepaidOrder.value) {
+    showToast('Đơn VietQR/MoMo/VNPAY chưa thanh toán nên chưa thể xác nhận. Vui lòng chờ khách thanh toán hoặc đơn tự hủy khi hết hạn!', 'warning')
+    return
+  }
+
+  const id = invoiceId.value || invoiceData.value.id
+
+  if (isConfirming && id) {
+    checkingStockForConfirm.value = true
+    try {
+      await checkOrderStock(id)
+    } finally {
+      checkingStockForConfirm.value = false
+    }
+  }
+
   if (isConfirming && isOrderOutOfStock.value) {
-    showToast('Không thể xác nhận đơn hàng vì sản phẩm trong kho không đủ hoặc đã hết hàng!', 'warning')
+    if (isOnlineDelivery.value && isPaidOrder.value) {
+      showRefundModal.value = true
+    } else {
+      showToast('Không thể xác nhận đơn hàng vì sản phẩm trong kho không đủ hoặc đã hết hàng!', 'warning')
+    }
     return
   }
 
@@ -3082,6 +3244,81 @@ const handleNextStatus = () => {
 
   })
 
+}
+
+const handleConfirmRefund = async ({ reason, sendEmail, email }) => {
+  const id = invoiceId.value || invoiceData.value.id
+  const code = invoiceCode.value || invoiceData.value.code
+  if ((!id && !code) || refundingOrder.value) return
+
+  refundingOrder.value = true
+  const currentAuth = getCurrentUser()
+  const authStaffName = currentAuth?.tenNhanVien || currentAuth?.tenTaiKhoan || 'Nhân viên bán hàng'
+  const authStaffId = currentAuth?.id || null
+
+  const cleanEmail = (sendEmail && email && email.trim()) ? email.trim() : undefined
+  const emailQuery = cleanEmail ? `&email=${encodeURIComponent(cleanEmail)}` : ''
+  const payload = {
+    trangThai: 6,
+    hoanTien: true,
+    guiEmail: Boolean(sendEmail && cleanEmail),
+    ghiChu: reason,
+    email: cleanEmail,
+    idNhanVien: authStaffId,
+    nhanVienId: authStaffId,
+    nguoiThucHien: authStaffName,
+    nguoiCapNhat: authStaffName
+  }
+
+  try {
+    let success = false
+    let lastError = null
+
+    if (id) {
+      try {
+        await api.put(`/api/hoa-don/${id}/trang-thai?trangThai=6${emailQuery}`, payload)
+        success = true
+      } catch (err) {
+        lastError = err
+      }
+    }
+
+    if (!success && code) {
+      try {
+        await api.put(`/api/hoa-don/code/${encodeURIComponent(code)}/trang-thai?trangThai=6${emailQuery}`, payload)
+        success = true
+      } catch (err) {
+        lastError = err
+      }
+    }
+
+    if (success) {
+      showRefundModal.value = false
+      const amountLabel = formatMoney(invoiceData.value.summary?.totalPayment || invoiceData.value.paymentHistory?.amount || 0)
+      const wasAlreadyCancelled = Number(invoiceData.value.status) === 6
+      showToast(
+          wasAlreadyCancelled
+              ? (cleanEmail
+                  ? `Đã ghi nhận hoàn tiền ${amountLabel} và gửi email thông báo tới ${cleanEmail}!`
+                  : `Đã ghi nhận hoàn tiền ${amountLabel} cho khách hàng!`)
+              : cleanEmail
+              ? `Đã hủy đơn, ghi nhận hoàn tiền ${amountLabel} và gửi email thông báo tới ${cleanEmail}!`
+              : `Đã hủy đơn hàng và ghi nhận hoàn tiền ${amountLabel} cho khách hàng!`
+      )
+      if (code) {
+        await loadDetail(code)
+      } else if (id) {
+        await loadDetail(id)
+      }
+    } else {
+      const msg = lastError?.response?.data?.message || lastError?.message || 'Không thể xử lý hủy đơn & hoàn tiền!'
+      showToast(msg, 'warning')
+    }
+  } catch (err) {
+    showToast(err.response?.data?.message || 'Không thể xử lý hủy đơn & hoàn tiền!', 'warning')
+  } finally {
+    refundingOrder.value = false
+  }
 }
 
 
@@ -3301,7 +3538,7 @@ const handleConfirmPaymentAndPrint = () => {
       const currentAuth = getCurrentUser()
 
       const authStaffName = currentAuth?.tenNhanVien || currentAuth?.tenTaiKhoan || 'Nhân viên bán hàng'
-  const authStaffId = currentAuth?.id || null
+      const authStaffId = currentAuth?.id || null
 
       try {
 
@@ -3997,13 +4234,13 @@ onBeforeUnmount(() => {
 
                   class="btn-next-action"
 
-                  :class="{ 'btn-confirm-highlight': nextStatusInfo.nextStatus === 2, 'btn-disabled-stock': isOrderOutOfStock && nextStatusInfo.nextStatus === 2 }"
+                  :class="{ 'btn-confirm-highlight': nextStatusInfo.nextStatus === 2, 'btn-disabled-stock': (nextStatusInfo.nextStatus === 2 && isUnpaidPrepaidOrder) || (isOrderOutOfStock && nextStatusInfo.nextStatus === 2 && !(isOnlineDelivery && isPaidOrder)) }"
 
                   type="button"
 
-                  :disabled="updatingStatus || (isOrderOutOfStock && nextStatusInfo.nextStatus === 2)"
+                  :disabled="updatingStatus || refundingOrder || checkingStockForConfirm || (nextStatusInfo.nextStatus === 2 && isUnpaidPrepaidOrder) || (isOrderOutOfStock && nextStatusInfo.nextStatus === 2 && !(isOnlineDelivery && isPaidOrder))"
 
-                  :title="(isOrderOutOfStock && nextStatusInfo.nextStatus === 2) ? 'Không thể xác nhận vì sản phẩm trong kho không đủ hoặc đã hết hàng!' : ''"
+                  :title="(nextStatusInfo.nextStatus === 2 && isUnpaidPrepaidOrder) ? 'Đơn thanh toán trước chưa được thanh toán' : ((isOrderOutOfStock && nextStatusInfo.nextStatus === 2) ? (isOnlineDelivery && isPaidOrder ? 'Kho hết hàng - Ấn xác nhận để mở thông báo hoàn tiền cho khách hàng' : 'Không thể xác nhận vì sản phẩm trong kho không đủ hoặc đã hết hàng!') : '')"
 
                   @click="handleNextStatus"
 
@@ -4028,7 +4265,10 @@ onBeforeUnmount(() => {
             <!-- Cảnh báo khi có sản phẩm không đủ tồn kho ở trạng thái Chờ xác nhận -->
             <div v-if="isOrderOutOfStock && Number(invoiceData.status) === 1" class="order-stock-alert">
               <span class="stock-alert-icon">⚠️</span>
-              <div class="stock-alert-text">
+              <div class="stock-alert-text" v-if="isOnlineDelivery && isPaidOrder">
+                <strong>Kho không còn / không đủ sản phẩm:</strong> Đơn hàng online này đã thanh toán — ấn <strong>"✓ Xác nhận đơn hàng"</strong> để mở thông báo hoàn tiền cho khách hàng.
+              </div>
+              <div class="stock-alert-text" v-else>
                 <strong>Không thể xác nhận đơn hàng:</strong> Trong kho không đủ số lượng tồn cho một hoặc nhiều sản phẩm trong đơn này!
               </div>
             </div>
@@ -4081,7 +4321,7 @@ onBeforeUnmount(() => {
 
               <div class="info-list-row">
 
-</div><div v-if="false">
+              </div><div v-if="false">
 
                 <span class="info-row-val" :class="{ 'text-muted': invoiceData.customer.name === 'Khách lẻ' }">
 
@@ -4089,7 +4329,7 @@ onBeforeUnmount(() => {
 
                 </span>
 
-              </div>
+            </div>
 
               <div class="info-list-row">
 
@@ -4162,6 +4402,19 @@ onBeforeUnmount(() => {
                 Thông tin giao hàng
 
               </div>
+
+              <button
+                  v-if="canStaffEditAddress"
+                  type="button"
+                  class="btn-send-email-pill"
+                  @click="showStaffAddressModal = true"
+              >
+                ✎ Sửa địa chỉ (1 lần)
+              </button>
+
+              <span v-else-if="isOnlineWaitingConfirm && Number(invoiceData.staffAddressEditCount || 0) >= 1" class="badge-unprinted-pill">
+                Nhân viên đã sửa địa chỉ
+              </span>
 
             </div>
 
@@ -4251,15 +4504,7 @@ onBeforeUnmount(() => {
 
               <span class="s-label">Tổng tiền hàng</span>
 
-              <span class="s-val">{{ formatMoney(invoiceData.summary.totalOriginalPrice || invoiceData.summary.totalProductPrice) }}</span>
-
-            </div>
-
-            <div v-if="invoiceData.summary.promotionDiscount > 0" class="summary-line summary-discount-row">
-
-              <span class="s-label">Đợt giảm giá</span>
-
-              <span class="s-val text-discount">-{{ formatMoney(invoiceData.summary.promotionDiscount) }}</span>
+              <span class="s-val">{{ formatMoney(invoiceData.summary.totalProductPrice) }}</span>
 
             </div>
 
@@ -4290,11 +4535,16 @@ onBeforeUnmount(() => {
             </div>
 
 
-            <div v-if="invoiceData.summary.shippingFee > 0" class="summary-line">
+            <div v-if="isDeliveryOrder" class="summary-line shipping-summary-row">
 
               <span class="s-label">Phí vận chuyển</span>
 
-              <span class="s-val">+{{ formatMoney(invoiceData.summary.shippingFee) }}</span>
+              <span
+                class="s-val"
+                :class="invoiceData.summary.shippingFee > 0 ? 'shipping-fee-value' : 'shipping-free-value'"
+              >
+                {{ invoiceData.summary.shippingFee > 0 ? `+${formatMoney(invoiceData.summary.shippingFee)}` : 'MIỄN PHÍ' }}
+              </span>
 
             </div>
 
@@ -4348,11 +4598,25 @@ onBeforeUnmount(() => {
 
               <span class="pay-label-sub">Phương thức thanh toán</span>
 
-              <span class="badge-status-pill" :class="invoiceData.paymentHistory.status === 'Đã thanh toán' ? 'pill-paid' : 'pill-unpaid'">
+              <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
 
-                <span class="pill-dot">●</span> {{ invoiceData.paymentHistory.status }}
+                <span class="badge-status-pill" :class="invoiceData.paymentHistory.status === 'Đã thanh toán' ? 'pill-paid' : 'pill-unpaid'">
 
-              </span>
+                  <span class="pill-dot">●</span> {{ invoiceData.paymentHistory.status }}
+
+                </span>
+
+                <span
+                  v-if="isRefundedOrder"
+                  class="badge-status-pill"
+                  style="background: #fffbeb; color: #b45309; border: 1px solid #fde68a;"
+                >
+
+                  <span class="pill-dot">●</span> Đã hoàn tiền
+
+                </span>
+
+              </div>
 
             </div>
 
@@ -4397,6 +4661,29 @@ onBeforeUnmount(() => {
 
 
           <div class="payment-actions-col">
+
+            <button
+                v-if="canSendPaymentReminder"
+                class="btn-blue-action"
+                type="button"
+                :disabled="sendingPaymentReminder"
+                @click="handleSendPaymentReminder"
+                title="Gửi email cho khách mở lại đơn hàng và tiếp tục thanh toán"
+            >
+              <span aria-hidden="true">✉</span>
+              {{ sendingPaymentReminder ? 'Đang gửi email...' : 'Gửi mail nhắc thanh toán' }}
+            </button>
+
+            <button
+                v-if="canRefundCancelledOrder"
+                class="btn-refund-action"
+                type="button"
+                :disabled="refundingOrder"
+                @click="showRefundModal = true"
+            >
+              <span aria-hidden="true">↩</span>
+              {{ refundingOrder ? 'Đang xử lý...' : 'Xác nhận đã hoàn tiền' }}
+            </button>
 
             <!-- Nút Xác nhận thanh toán & In hóa đơn khi đơn chưa thanh toán (chỉ hiện khi chưa hoàn thành và chưa hủy) -->
 
@@ -4686,6 +4973,9 @@ onBeforeUnmount(() => {
 
               <div class="product-name-heading">
                 {{ item.name }}
+                <span v-if="item.discountPercent > 0" class="product-discount-badge">
+                  -{{ item.discountPercent }}%
+                </span>
                 <span v-if="Number(invoiceData.status) === 1 && item.hetHang" class="badge-stock-danger">
                   ⚠️ Hết hàng (kho còn: {{ item.soLuongTon ?? 0 }})
                 </span>
@@ -4716,7 +5006,14 @@ onBeforeUnmount(() => {
 
             <td class="text-center">{{ item.quantity }}</td>
 
-            <td class="text-right">{{ formatMoney(item.price) }}</td>
+            <td class="text-right">
+              <div class="product-unit-price" :class="{ 'has-discount': item.discountPercent > 0 }">
+                <span class="current-unit-price">{{ formatMoney(item.price) }}</span>
+                <span v-if="item.discountPercent > 0" class="original-unit-price">
+                  {{ formatMoney(item.originalPrice) }}
+                </span>
+              </div>
+            </td>
 
             <td class="text-right font-bold text-price-total">{{ formatMoney(item.total) }}</td>
 
@@ -4941,6 +5238,24 @@ onBeforeUnmount(() => {
       </div>
 
     </transition>
+
+
+
+    <RefundOrderModal
+      :show="showRefundModal"
+      :loading="refundingOrder"
+      :order-code="invoiceData.code"
+      :customer-name="invoiceData.customer?.name"
+      :customer-phone="invoiceData.customer?.phone"
+      :payment-method="invoiceData.paymentHistory?.method"
+      :transaction-code="invoiceData.paymentHistory?.transCode"
+      :refund-amount="invoiceData.summary?.totalPayment || invoiceData.paymentHistory?.amount || 0"
+      :customer-email="invoiceData.customer?.email"
+      :out-of-stock-items="refundOutOfStockItems"
+      :refund-only="Number(invoiceData.status) === 6"
+      @close="showRefundModal = false"
+      @confirm="handleConfirmRefund"
+    />
 
 
 
@@ -5192,15 +5507,7 @@ onBeforeUnmount(() => {
 
             <span>Tổng tiền hàng:</span>
 
-            <span class="font-bold">{{ formatMoney(invoiceData.summary.totalOriginalPrice || invoiceData.summary.totalProductPrice) }}</span>
-
-          </div>
-
-          <div v-if="invoiceData.summary.promotionDiscount > 0" class="calc-row discount-row">
-
-            <span>Đợt giảm giá:</span>
-
-            <span class="font-bold text-discount">-{{ formatMoney(invoiceData.summary.promotionDiscount) }}</span>
+            <span class="font-bold">{{ formatMoney(invoiceData.summary.totalProductPrice) }}</span>
 
           </div>
 
@@ -5212,11 +5519,13 @@ onBeforeUnmount(() => {
 
           </div>
 
-          <div v-if="invoiceData.summary.shippingFee > 0" class="calc-row">
+          <div v-if="isDeliveryOrder" class="calc-row shipping-summary-row">
 
             <span>Phí vận chuyển:</span>
 
-            <span>+{{ formatMoney(invoiceData.summary.shippingFee) }}</span>
+            <span :class="invoiceData.summary.shippingFee > 0 ? 'shipping-fee-value' : 'shipping-free-value'">
+              {{ invoiceData.summary.shippingFee > 0 ? `+${formatMoney(invoiceData.summary.shippingFee)}` : 'MIỄN PHÍ' }}
+            </span>
 
           </div>
 
@@ -5427,6 +5736,12 @@ onBeforeUnmount(() => {
 
 
 
+
+    <ModalNhanVienSuaDiaChiDon
+        v-model="showStaffAddressModal"
+        :order="invoiceData"
+        @updated="handleStaffAddressUpdated"
+    />
 
   </div>
 
@@ -7316,6 +7631,36 @@ onBeforeUnmount(() => {
 
 }
 
+.btn-refund-action {
+  min-width: 190px;
+  height: 40px;
+  padding: 0 18px;
+  border: 1px solid #f59e0b;
+  border-radius: 8px;
+  background: #f59e0b;
+  color: #ffffff;
+  font-size: 0.86rem;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  cursor: pointer;
+  box-shadow: 0 2px 7px rgba(217, 119, 6, 0.24);
+  transition: all 0.15s ease;
+}
+
+.btn-refund-action:hover:not(:disabled) {
+  background: #d97706;
+  border-color: #d97706;
+  transform: translateY(-1px);
+}
+
+.btn-refund-action:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
 
 
 .btn-blue-action {
@@ -7713,6 +8058,64 @@ onBeforeUnmount(() => {
   color: #2b353b;
 
   margin-bottom: 2px;
+
+}
+
+.product-discount-badge {
+
+  display: inline-flex;
+
+  align-items: center;
+
+  margin-left: 6px;
+
+  padding: 2px 5px;
+
+  border: 1px solid #ffc9c9;
+
+  border-radius: 3px;
+
+  background: #fff5f5;
+
+  color: #e03131;
+
+  font-size: 0.72rem;
+
+  font-weight: 500;
+
+  line-height: 1.15;
+
+  vertical-align: middle;
+
+}
+
+.product-unit-price {
+
+  display: inline-flex;
+
+  flex-direction: column;
+
+  align-items: flex-end;
+
+  line-height: 1.35;
+
+}
+
+.product-unit-price.has-discount .current-unit-price {
+
+  color: #e31b23;
+
+  font-weight: 700;
+
+}
+
+.original-unit-price {
+
+  color: #9aa2ad;
+
+  font-size: 0.78rem;
+
+  text-decoration: line-through;
 
 }
 
@@ -10006,4 +10409,30 @@ onBeforeUnmount(() => {
 
 }
 
+</style>
+
+<style scoped>
+.shipping-summary-row {
+  align-items: center;
+}
+
+.shipping-fee-value {
+  color: #1e3a5f;
+  font-weight: 700;
+}
+
+.shipping-free-value {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 76px;
+  padding: 4px 9px;
+  border: 1px solid #86efac;
+  border-radius: 999px;
+  background: #ecfdf5;
+  color: #059669;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.035em;
+}
 </style>

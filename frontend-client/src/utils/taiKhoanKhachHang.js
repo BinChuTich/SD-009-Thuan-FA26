@@ -1,6 +1,23 @@
 import { ref, computed } from 'vue'
 
 const USER_STORAGE_KEY = 'fftshirt_client_user'
+const TOKEN_STORAGE_KEY = 'fftshirt_client_token'
+
+// Token đăng nhập do backend cấp (gửi kèm header Authorization ở mọi request, xem api.js)
+export const getClientToken = () => {
+  try {
+    return localStorage.getItem(TOKEN_STORAGE_KEY) || null
+  } catch (e) {
+    return null
+  }
+}
+
+export const setClientToken = (token) => {
+  try {
+    if (token) localStorage.setItem(TOKEN_STORAGE_KEY, token)
+    else localStorage.removeItem(TOKEN_STORAGE_KEY)
+  } catch (e) {}
+}
 
 export const getStoredUser = () => {
   try {
@@ -36,6 +53,7 @@ export const logoutClient = () => {
   currentClientUser.value = null
   try {
     localStorage.removeItem(USER_STORAGE_KEY)
+    localStorage.removeItem(TOKEN_STORAGE_KEY)
     localStorage.removeItem('client_user')
     localStorage.removeItem('fftshirt_last_google_account')
     localStorage.removeItem('fftshirt_device_google_accounts')

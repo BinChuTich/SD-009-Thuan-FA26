@@ -70,7 +70,7 @@ const loadActiveProducts = async () => {
     let list = []
     try {
       const res = await api.get('/api/san-pham', {
-        params: { page: 0, size: 100, trangThai: 1 }
+        params: { page: 0, size: 100, trangThai: 1, conHang: true, _ts: Date.now() }
       })
       list = res.data?.content || (Array.isArray(res.data) ? res.data : [])
     } catch (e) {
@@ -930,7 +930,8 @@ onMounted(() => {
 
 @media (max-width: 580px) {
   .products-showcase-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
   }
 }
 </style>

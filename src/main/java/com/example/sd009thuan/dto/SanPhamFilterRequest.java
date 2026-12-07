@@ -14,6 +14,7 @@ public class SanPhamFilterRequest {
     private Long idKichCo;
     private Long idMauSac;
     private Integer trangThai;
+    private Boolean conHang;
 
     private BigDecimal minGia;
     private BigDecimal maxGia;
@@ -79,6 +80,9 @@ public class SanPhamFilterRequest {
     public Integer getTrangThai() { return trangThai; }
     public void setTrangThai(Integer trangThai) { this.trangThai = trangThai; }
 
+    public Boolean getConHang() { return conHang; }
+    public void setConHang(Boolean conHang) { this.conHang = conHang; }
+
     public BigDecimal getMinGia() { return minGia; }
     public void setMinGia(BigDecimal minGia) { this.minGia = minGia; }
 
@@ -122,6 +126,7 @@ public class SanPhamFilterRequest {
         private Long idKichCo;
         private Long idMauSac;
         private Integer trangThai;
+        private Boolean conHang;
         private BigDecimal minGia;
         private BigDecimal maxGia;
         private int page = 0;
@@ -140,6 +145,7 @@ public class SanPhamFilterRequest {
         public Builder idKichCo(Long idKichCo) { this.idKichCo = idKichCo; return this; }
         public Builder idMauSac(Long idMauSac) { this.idMauSac = idMauSac; return this; }
         public Builder trangThai(Integer trangThai) { this.trangThai = trangThai; return this; }
+        public Builder conHang(Boolean conHang) { this.conHang = conHang; return this; }
         public Builder minGia(BigDecimal minGia) { this.minGia = minGia; return this; }
         public Builder maxGia(BigDecimal maxGia) { this.maxGia = maxGia; return this; }
         public Builder page(int page) { this.page = page; return this; }
@@ -148,7 +154,9 @@ public class SanPhamFilterRequest {
         public Builder sortDir(String sortDir) { this.sortDir = sortDir; return this; }
 
         public SanPhamFilterRequest build() {
-            return new SanPhamFilterRequest(keyword, idThuongHieu, idXuatXu, idDanhMuc, idChatLieu, idCoAo, idTayAo, idHoaTiet, idKichCo, idMauSac, trangThai, minGia, maxGia, page, size, sortBy, sortDir);
+            SanPhamFilterRequest req = new SanPhamFilterRequest(keyword, idThuongHieu, idXuatXu, idDanhMuc, idChatLieu, idCoAo, idTayAo, idHoaTiet, idKichCo, idMauSac, trangThai, minGia, maxGia, page, size, sortBy, sortDir);
+            req.setConHang(conHang);
+            return req;
         }
     }
 }

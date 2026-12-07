@@ -25,6 +25,13 @@ public interface HoaDonRepository extends JpaRepository<HoaDon, Long> {
            "LEFT JOIN FETCH h.idNhanVien " +
            "LEFT JOIN FETCH h.idKhachHang " +
            "LEFT JOIN FETCH h.idPhieuGiamGia " +
+           "ORDER BY h.ngayTao ASC, h.id ASC")
+    List<HoaDon> findAllWithForeignKeysOldestFirst();
+
+    @Query("SELECT h FROM HoaDon h " +
+           "LEFT JOIN FETCH h.idNhanVien " +
+           "LEFT JOIN FETCH h.idKhachHang " +
+           "LEFT JOIN FETCH h.idPhieuGiamGia " +
            "WHERE h.maHoaDon = :maHoaDon")
     Optional<HoaDon> findByMaHoaDonWithForeignKeys(@Param("maHoaDon") String maHoaDon);
 
@@ -79,6 +86,12 @@ public interface HoaDonRepository extends JpaRepository<HoaDon, Long> {
             @Param("trangThai") Integer trangThai,
             org.springframework.data.domain.Pageable pageable
     );
+
+    @Query("SELECT h FROM HoaDon h " +
+           "LEFT JOIN FETCH h.idKhachHang " +
+           "WHERE h.loaiDon = 2 AND h.trangThai = 6 AND h.trangThaiThanhToan = 1 " +
+           "ORDER BY h.ngayCapNhat DESC, h.id DESC")
+    List<HoaDon> findRecentPaidCancelledOnlineOrders(org.springframework.data.domain.Pageable pageable);
 
     @Query("SELECT h FROM HoaDon h " +
            "LEFT JOIN FETCH h.idKhachHang " +

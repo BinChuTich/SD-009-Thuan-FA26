@@ -5,7 +5,7 @@
  * 2. google.accounts.oauth2 (initTokenClient -> popup chọn tài khoản Google thật của trình duyệt)
  */
 import api from '@/api'
-import { loginClient } from '@/utils/taiKhoanKhachHang.js'
+import { loginClient, setClientToken } from '@/utils/taiKhoanKhachHang.js'
 
 export const GOOGLE_CLIENT_ID =
   (typeof import.meta !== 'undefined' && import.meta.env && import.meta.env.VITE_GOOGLE_CLIENT_ID) ||
@@ -63,6 +63,7 @@ export async function authenticateGoogleProfileWithBackend(profile) {
       avatarBg: '#ea4335'
     }
 
+    setClientToken(res.data.token)
     loginClient(userData)
     return userData
   } else {

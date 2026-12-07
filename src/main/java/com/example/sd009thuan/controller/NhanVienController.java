@@ -8,6 +8,11 @@ import com.example.sd009thuan.dto.LoginRequest;
 import com.example.sd009thuan.dto.NhanVienRequest;
 import com.example.sd009thuan.dto.NhanVienResponse;
 import jakarta.validation.Valid;
+import jakarta.servlet.http.HttpServletRequest;
+import com.example.sd009thuan.security.AuthTokenService;
+import com.example.sd009thuan.security.AuthUser;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.example.sd009thuan.entity.VaiTro;
 import com.example.sd009thuan.service.ExcelExportService;
 import com.example.sd009thuan.service.ExcelImportService;
@@ -24,6 +29,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -33,16 +39,43 @@ public class NhanVienController {
     private final NhanVienService service;
     private final ExcelExportService excelExportService;
     private final ExcelImportService excelImportService;
+    private final AuthTokenService authTokenService;
+    private final ObjectMapper objectMapper;
 
-    public NhanVienController(NhanVienService service, ExcelExportService excelExportService, ExcelImportService excelImportService) {
+    public NhanVienController(NhanVienService service, ExcelExportService excelExportService, ExcelImportService excelImportService,
+                              AuthTokenService authTokenService, ObjectMapper objectMapper) {
         this.service = service;
         this.excelExportService = excelExportService;
         this.excelImportService = excelImportService;
+        this.authTokenService = authTokenService;
+        this.objectMapper = objectMapper;
     }
 
+    /**
+     * Đăng nhập nhân viên: trả về thông tin nhân viên như cũ, kèm thêm trường "token".
+     * Frontend gửi token này trong header "Authorization: Bearer ..." ở các request sau.
+     */
     @PostMapping("/login")
-    public ResponseEntity<NhanVienResponse> login(@RequestBody LoginRequest req) {
-        return ResponseEntity.ok(service.login(req));
+    public ResponseEntity<Map<String, Object>> login(@RequestBody LoginRequest req) {
+        NhanVienResponse nv = service.login(req);
+        Map<String, Object> body = new LinkedHashMap<>(objectMapper.convertValue(nv, new TypeReference<Map<String, Object>>() {}));
+        body.put("token", authTokenService.issueStaffToken(nv.id(), staffRole(nv)));
+        return ResponseEntity.ok(body);
+    }
+
+    /** ADMIN và QL (Quản lý) có toàn quyền như quản trị viên, các vai trò còn lại là nhân viên (NV) — giống frontend. */
+    private static String staffRole(NhanVienResponse nv) {
+        String code = nv.maVaiTro() == null ? "" : nv.maVaiTro().trim().toUpperCase();
+        String name = nv.tenVaiTro() == null ? "" : nv.tenVaiTro().toLowerCase();
+        boolean admin = code.equals("ADMIN") || code.equals("QL")
+                || name.contains("quản trị") || name.contains("admin") || name.contains("quản lý");
+        return admin ? AuthUser.ROLE_ADMIN : AuthUser.ROLE_STAFF;
+    }
+
+    /** Id nhân viên đang đăng nhập, lấy từ token (không dùng header X-Current-User-Id do client tự khai). */
+    private static Long currentStaffId(HttpServletRequest request) {
+        AuthUser user = AuthUser.current(request);
+        return user != null && user.isStaff() ? user.id() : null;
     }
 
     @GetMapping
@@ -140,31 +173,31 @@ public class NhanVienController {
             @PathVariable Long id,
             @RequestPart("data") NhanVienRequest req,
             @RequestPart(value = "file", required = false) MultipartFile file,
-            @RequestHeader(value = "X-Current-User-Id", required = false) Long currentUserId) {
-        return service.update(id, req, file, currentUserId);
+            HttpServletRequest request) {
+        return service.update(id, req, file, currentStaffId(request));
     }
 
     @PutMapping(value = "/{id}", consumes = MediaType.APPLICATION_JSON_VALUE)
     public NhanVienResponse updateJson(
             @PathVariable Long id,
             @RequestBody NhanVienRequest req,
-            @RequestHeader(value = "X-Current-User-Id", required = false) Long currentUserId) {
-        return service.update(id, req, null, currentUserId);
+            HttpServletRequest request) {
+        return service.update(id, req, null, currentStaffId(request));
     }
 
     @PatchMapping("/{id}/toggle-status")
     public ResponseEntity<Void> toggle(
             @PathVariable Long id,
-            @RequestHeader(value = "X-Current-User-Id", required = false) Long currentUserId) {
-        service.toggleStatus(id, currentUserId);
+            HttpServletRequest request) {
+        service.toggleStatus(id, currentStaffId(request));
         return ResponseEntity.noContent().build();
     }
 
     @DeleteMapping("/{id}")
     public ResponseEntity<Void> delete(
             @PathVariable Long id,
-            @RequestHeader(value = "X-Current-User-Id", required = false) Long currentUserId) {
-        service.deactivate(id, currentUserId);
+            HttpServletRequest request) {
+        service.deactivate(id, currentStaffId(request));
         return ResponseEntity.noContent().build();
     }
 

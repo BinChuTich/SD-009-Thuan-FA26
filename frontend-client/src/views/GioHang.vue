@@ -43,8 +43,9 @@ import TheSanPham from '@/components/DungChung/TheSanPham.vue'
 import { currentClientUser, isClientLoggedIn, loginClient } from '@/utils/taiKhoanKhachHang.js'
 
 import { notifyOrderSuccess, fetchNotifications } from '@/utils/thongBao.js'
+import { createBrandedQrDataUrl } from '@/utils/brandedQr.js'
 
-import { calculateGhnShippingFee } from '@/services/ghnService.js'
+import { calculateGhnShippingFee, getShippingConfig, invalidateShippingConfigCache } from '@/services/ghnService.js'
 
 
 
@@ -390,7 +391,7 @@ const saveAddress = async () => {
 
     await loadCustomerAddresses(customerId)
 
-  await fetchPublicVouchers()
+    await fetchPublicVouchers()
 
 
 
@@ -430,7 +431,7 @@ const setAsDefault = async (addressId) => {
 
     await loadCustomerAddresses(customerId)
 
-  await fetchPublicVouchers()
+    await fetchPublicVouchers()
 
   } catch (err) {
 
@@ -462,7 +463,7 @@ const deleteAddress = async (addressId) => {
 
     await loadCustomerAddresses(customerId)
 
-  await fetchPublicVouchers()
+    await fetchPublicVouchers()
 
     if (selectedAddressId.value === addressId) {
 
@@ -774,11 +775,11 @@ const fullDeliveryAddress = computed(() => {
 
 // 3. PHƯƠNG THỨC THANH TOÁN (COD & VNPAY)
 
-// KHÔNG CÓ MOMO & SHOPEEPAY, KHÔNG CÓ ĐỔI TRẢ
+// Hỗ trợ COD, VietQR, VNPAY và MoMo thử nghiệm.
 
 // ==========================================
 
-const paymentMethod = ref('COD') // 'COD' | 'VNPAY'
+const paymentMethod = ref('COD') // 'COD' | 'VIETQR' | 'VNPAY' | 'MOMO'
 
 
 
@@ -969,24 +970,38 @@ const checkoutCampaignDiscount = computed(() => {
 
 
 
-const freeshipThreshold = 250000 // Mua từ 250.000đ được Freeship (Ảnh 2)
-
-
-
-const remainingForFreeship = computed(() => {
-
-  return Math.max(0, freeshipThreshold - selectedSubtotal.value)
-
+const storeShippingConfig = ref({
+  apDungMienPhiShip: true,
+  nguongMienPhiShip: 500000,
+  apDungFreeshipOnline: true,
+  phiNgoaiThanhHaNoi: 30000
 })
 
+const isOnlineFreeshipEnabled = computed(() => {
+  return storeShippingConfig.value?.apDungMienPhiShip !== false && storeShippingConfig.value?.apDungFreeshipOnline !== false
+})
 
+const freeshipThreshold = computed(() => {
+  if (!isOnlineFreeshipEnabled.value) return 0
+  return Number(storeShippingConfig.value?.nguongMienPhiShip ?? 500000)
+})
+
+const refreshOnlineShippingConfig = async ({ forceRefresh = false } = {}) => {
+  try {
+    storeShippingConfig.value = await getShippingConfig({ forceRefresh })
+  } catch (e) {}
+}
+
+const remainingForFreeship = computed(() => {
+  if (!isOnlineFreeshipEnabled.value) return 0
+  return Math.max(0, freeshipThreshold.value - selectedSubtotal.value)
+})
 
 const freeshipProgressPercent = computed(() => {
-
+  if (!isOnlineFreeshipEnabled.value) return 0
   if (selectedSubtotal.value <= 0) return 0
-
-  return Math.min(100, Math.round((selectedSubtotal.value / freeshipThreshold) * 100))
-
+  if (freeshipThreshold.value <= 0) return 100
+  return Math.min(100, Math.round((selectedSubtotal.value / freeshipThreshold.value) * 100))
 })
 
 
@@ -1048,21 +1063,21 @@ const handleRemove = async (variantId, name = '') => {
 
   const ok = await showAppConfirm(
 
-    `Bạn có chắc muốn xóa sản phẩm ${name ? '"' + name + '"' : ''} khỏi giỏ hàng?`,
+      `Bạn có chắc muốn xóa sản phẩm ${name ? '"' + name + '"' : ''} khỏi giỏ hàng?`,
 
-    'Xóa sản phẩm',
+      'Xóa sản phẩm',
 
-    {
+      {
 
-      confirmText: 'Xác nhận',
+        confirmText: 'Xác nhận',
 
-      cancelText: 'Hủy bỏ',
+        cancelText: 'Hủy bỏ',
 
-      type: 'danger',
+        type: 'danger',
 
-      isDanger: true
+        isDanger: true
 
-    }
+      }
 
   )
 
@@ -1084,21 +1099,21 @@ const handleClearCart = async () => {
 
   const ok = await showAppConfirm(
 
-    'Bạn có chắc chắn muốn xóa tất cả sản phẩm khỏi giỏ hàng?',
+      'Bạn có chắc chắn muốn xóa tất cả sản phẩm khỏi giỏ hàng?',
 
-    'Dọn sạch giỏ hàng',
+      'Dọn sạch giỏ hàng',
 
-    {
+      {
 
-      confirmText: 'Xác nhận xóa',
+        confirmText: 'Xác nhận xóa',
 
-      cancelText: 'Hủy bỏ',
+        cancelText: 'Hủy bỏ',
 
-      type: 'danger',
+        type: 'danger',
 
-      isDanger: true
+        isDanger: true
 
-    }
+      }
 
   )
 
@@ -1133,6 +1148,8 @@ const allVouchers = ref([])
 
 
 const voucherTab = ref('ALL') // 'ALL' | 'PERSONAL' | 'PUBLIC'
+const voucherSelectionInitialized = ref(false)
+const initialVoucherSnapshots = ref({})
 
 
 
@@ -1192,13 +1209,13 @@ const customerHasAccessToVoucher = (v) => {
 
       return (userName && s === userName) ||
 
-             (userCode && s === userCode) ||
+          (userCode && s === userCode) ||
 
-             (userEmail && s === userEmail) ||
+          (userEmail && s === userEmail) ||
 
-             (userPhone && s === userPhone) ||
+          (userPhone && s === userPhone) ||
 
-             (userName && (s.includes(userName) || userName.includes(s)))
+          (userName && (s.includes(userName) || userName.includes(s)))
 
     })
 
@@ -1251,6 +1268,15 @@ const calculateDiscountForVoucher = (voucher, subtotal) => {
     disc = Number(voucher.giaTriGiamGia || 0)
   }
   return Math.min(disc, subtotal)
+}
+
+const formatVoucherDiscountLabel = (voucher) => {
+  if (!voucher) return ''
+  if (Number(voucher.loaiPhieuGiamGia) === 1 || String(voucher.loaiPhieuGiamGia) === '%' || String(voucher.loaiPhieuGiamGia) === 'PHAN_TRAM') {
+    const max = Number(voucher.giamToiDa || 0)
+    return `Giảm ${Number(voucher.giaTriGiamGia || 0)}%${max > 0 ? ` · Tối đa ${formatCurrency(max)}` : ''}`
+  }
+  return `Giảm ${formatCurrency(voucher.giaTriGiamGia || 0)}`
 }
 
 const isVoucherActiveAndValid = (v, subtotal = 0) => {
@@ -1423,11 +1449,18 @@ const fetchPublicVouchers = async () => {
   try {
     const res = await api.get('/api/phieu-giam-gia')
     const list = Array.isArray(res.data) ? res.data : (res.data?.content || [])
+    if (!voucherSelectionInitialized.value) {
+      initialVoucherSnapshots.value = Object.fromEntries(list.map(v => [String(v.id), JSON.parse(JSON.stringify(v))]))
+    }
     allVouchers.value = list
     // Lọc các mã đang hoạt động hợp lệ chung
     availableVouchers.value = list.filter(v => isVoucherActiveAndValid(v, 0))
-    // Tự động tìm và áp dụng mã tốt nhất cho giỏ hàng hiện tại
-    autoApplyBestVoucher()
+    // Chỉ tự chọn voucher ở lần tải đầu tiên. Các lần polling/focus sau chỉ cập nhật
+    // danh sách tham khảo, tuyệt đối không thay voucher khách đang nhìn thấy.
+    if (!voucherSelectionInitialized.value) {
+      autoApplyBestVoucher()
+      voucherSelectionInitialized.value = true
+    }
   } catch (e) {
     console.warn('Lỗi tải phiếu giảm giá công khai:', e)
   }
@@ -1599,18 +1632,25 @@ const applySuggestedCode = (code) => {
 
 
 
-// Cập nhật và tự động áp dụng mã tốt nhất khi tổng tiền hàng thay đổi
+const recalculateFrozenVoucher = () => {
+  if (!appliedVoucher.value) return
+  const snapshot = appliedVoucher.value.raw
+  if (!snapshot) return
+  appliedVoucher.value.discount = calculateDiscountForVoucher(snapshot, Number(selectedSubtotal.value || 0))
+}
+
+// Khi giỏ hàng đổi, chỉ tính lại voucher theo snapshot đã chọn; không lấy dữ liệu admin mới.
 watch(selectedSubtotal, (newSub) => {
   if (newSub <= 0) {
     appliedVoucher.value = null
     return
   }
-  autoApplyBestVoucher()
+  recalculateFrozenVoucher()
 })
 
-// Khi danh sách sản phẩm được chọn thay đổi, tự động tính toán lại mã giảm giá tốt nhất
+// Không tự đổi sang voucher mới khi danh sách sản phẩm được chọn thay đổi.
 watch(selectedItemIds, () => {
-  autoApplyBestVoucher()
+  recalculateFrozenVoucher()
 }, { deep: true })
 
 
@@ -1659,7 +1699,11 @@ const updateGhnShipping = async () => {
 
       weightGram: Math.max(200, activeCheckoutItems.value.length * 200),
 
-      insuranceValue: selectedSubtotal.value
+      insuranceValue: selectedSubtotal.value,
+
+      orderSubtotal: selectedSubtotal.value,
+
+      channel: 'ONLINE'
 
     })
 
@@ -1795,7 +1839,12 @@ const voucherDiscount = computed(() => {
 
   if (!appliedVoucher.value) return 0
 
-  return Math.min(appliedVoucher.value.discount || 0, selectedSubtotal.value)
+  // Luôn tính lại trên tổng tiền hàng hiện tại. giamToiDa chỉ là mức trần;
+  // không tái sử dụng số giảm cũ khi giỏ hàng/giá sản phẩm đã thay đổi.
+  const source = appliedVoucher.value.raw
+    || availableVouchers.value.find(v => String(v.id) === String(appliedVoucher.value.id))
+  if (source) return calculateDiscountForVoucher(source, selectedSubtotal.value)
+  return Math.min(Number(appliedVoucher.value.discount || 0), selectedSubtotal.value)
 
 })
 
@@ -1822,12 +1871,132 @@ const finalTotal = computed(() => {
 const submitting = ref(false)
 
 const showConfirmOrderModal = ref(false)
+const showCartVoucherWarning = ref(false)
+const cartVoucherWarning = ref(null)
+const keepPreviousVoucherValue = ref(false)
 
 const orderSuccess = ref(false)
 
 const createdOrder = ref(null)
 
 const copySuccess = ref(false)
+
+const voucherChangedFromSnapshot = (oldV, liveV) => {
+  if (!oldV || !liveV) return true
+  return String(oldV.maPhieuGiamGia || '') !== String(liveV.maPhieuGiamGia || '')
+    || String(oldV.tenPhieuGiamGia || '') !== String(liveV.tenPhieuGiamGia || '')
+    || Number(oldV.loaiPhieuGiamGia ?? 0) !== Number(liveV.loaiPhieuGiamGia ?? 0)
+    || Number(oldV.giaTriGiamGia || 0) !== Number(liveV.giaTriGiamGia || 0)
+    || Number(oldV.giamToiDa || 0) !== Number(liveV.giamToiDa || 0)
+    || Number(oldV.hoaDonToiThieu || 0) !== Number(liveV.hoaDonToiThieu || 0)
+    || Number(oldV.trangThai ?? 1) !== Number(liveV.trangThai ?? 1)
+    || String(oldV.ngayBatDau || '') !== String(liveV.ngayBatDau || '')
+    || String(oldV.ngayKetThuc || '') !== String(liveV.ngayKetThuc || '')
+    || (Number(oldV.soLuongSuDung ?? 1) <= 0) !== (Number(liveV.soLuongSuDung ?? 1) <= 0)
+}
+
+const findBestCartVoucher = (list) => [...list]
+  .filter(v => isVoucherActiveAndValid(v, Number(selectedSubtotal.value || 0)))
+  .sort((a, b) => calculateDiscountForVoucher(b, selectedSubtotal.value) - calculateDiscountForVoucher(a, selectedSubtotal.value))[0] || null
+
+const openCartVoucherWarning = (reason, oldVoucher, newVoucher, oldVoucherUsable = false) => {
+  cartVoucherWarning.value = {
+    reason,
+    oldVoucher,
+    newVoucher,
+    oldDiscount: oldVoucher ? calculateDiscountForVoucher(oldVoucher, selectedSubtotal.value) : 0,
+    newDiscount: newVoucher ? calculateDiscountForVoucher(newVoucher, selectedSubtotal.value) : 0,
+    oldVoucherUsable
+  }
+  showConfirmOrderModal.value = false
+  showCartVoucherWarning.value = true
+}
+
+const verifyFrozenVoucherBeforeOrder = async () => {
+  try {
+    const res = await api.get('/api/phieu-giam-gia', { params: { _ts: Date.now() } })
+    const liveList = Array.isArray(res.data) ? res.data : (res.data?.content || [])
+    const current = appliedVoucher.value
+    const oldSnapshot = current?.raw || null
+    const liveCurrent = current
+      ? liveList.find(v => String(v.id) === String(current.id) || v.maPhieuGiamGia === current.code)
+      : null
+    const best = findBestCartVoucher(liveList)
+
+    if (current && (!liveCurrent || !isVoucherActiveAndValid(liveCurrent, selectedSubtotal.value))) {
+      openCartVoucherWarning(
+        !liveCurrent
+          ? `Phiếu giảm giá “${current.code}” đã bị xóa khỏi hệ thống.`
+          : `Phiếu giảm giá “${current.code}” đã ngưng hoạt động, hết hạn, hết lượt hoặc không còn đủ điều kiện.`,
+        oldSnapshot || current,
+        best && String(best.id) !== String(current.id) ? best : null,
+        false
+      )
+      return false
+    }
+
+    if (current && voucherChangedFromSnapshot(oldSnapshot, liveCurrent)) {
+      openCartVoucherWarning(`Phiếu giảm giá “${current.code}” vừa được admin chỉnh sửa.`, oldSnapshot, liveCurrent, true)
+      return false
+    }
+
+    const oldDiscount = current ? calculateDiscountForVoucher(oldSnapshot, selectedSubtotal.value) : 0
+    const bestDiscount = best ? calculateDiscountForVoucher(best, selectedSubtotal.value) : 0
+    if (best && String(best.id) !== String(current?.id) && bestDiscount > oldDiscount) {
+      const originalBest = initialVoucherSnapshots.value[String(best.id)] || null
+      if (!originalBest || voucherChangedFromSnapshot(originalBest, best)) {
+        openCartVoucherWarning(
+          originalBest
+            ? `Phiếu giảm giá “${best.maPhieuGiamGia}” vừa được sửa và có ưu đãi tốt hơn.`
+            : `Admin vừa thêm phiếu giảm giá mới “${best.maPhieuGiamGia}” có ưu đãi tốt hơn.`,
+          oldSnapshot,
+          best,
+          !!current
+        )
+        return false
+      }
+    }
+    return true
+  } catch (error) {
+    console.warn('Không thể kiểm tra voucher trước khi đặt hàng:', error)
+    return true
+  }
+}
+
+const cancelCartVoucherWarning = async () => {
+  // Dừng đặt hàng và trả khách về màn checkout. Danh sách voucher được tải
+  // mới và vốn đã sắp theo mức giảm tốt nhất để khách chọn lại.
+  appliedVoucher.value = null
+  keepPreviousVoucherValue.value = false
+  showCartVoucherWarning.value = false
+  cartVoucherWarning.value = null
+  showConfirmOrderModal.value = false
+  await fetchPublicVouchers()
+  voucherTab.value = 'ALL'
+  await nextTick()
+  document.querySelector('.summary-section-box .voucher-input-action-row')?.scrollIntoView({
+    behavior: 'smooth',
+    block: 'center'
+  })
+}
+
+const applyCartVoucherWarning = () => {
+  const next = cartVoucherWarning.value?.newVoucher || null
+  appliedVoucher.value = next ? {
+    id: next.id,
+    code: next.maPhieuGiamGia,
+    name: next.tenPhieuGiamGia,
+    discount: calculateDiscountForVoucher(next, selectedSubtotal.value),
+    minSpend: Number(next.hoaDonToiThieu || 0),
+    raw: JSON.parse(JSON.stringify(next)),
+    isAuto: false
+  } : null
+  keepPreviousVoucherValue.value = false
+  if (next) initialVoucherSnapshots.value[String(next.id)] = JSON.parse(JSON.stringify(next))
+  showCartVoucherWarning.value = false
+  cartVoucherWarning.value = null
+  showConfirmOrderModal.value = true
+}
 
 
 
@@ -1885,11 +2054,11 @@ const openVnpayPopup = (url) => {
 
   window.open(
 
-    targetUrl,
+      targetUrl,
 
-    'VNPayPaymentPopup',
+      'VNPayPaymentPopup',
 
-    `width=${width},height=${height},top=${top},left=${left},resizable=yes,scrollbars=yes,status=yes`
+      `width=${width},height=${height},top=${top},left=${left},resizable=yes,scrollbars=yes,status=yes`
 
   )
 
@@ -1998,14 +2167,130 @@ const vietQrData = ref(null)
 const qrOrderCode = ref('')
 
 const qrAmount = ref(0)
-
-const vietQrChecking = ref(false)
+const vietQrRemainingSeconds = ref(0)
+const showMomoQrModal = ref(false)
+const momoQrImage = ref('')
+const momoOrderCode = ref('')
+const momoAmount = ref(0)
+const momoPaymentUrl = ref('')
+const momoRemainingSeconds = ref(0)
 
 const copiedField = ref('')
 
 let paymentPollTimer = null
+let momoCountdownTimer = null
+let vietQrCountdownTimer = null
 
+const vietQrCountdownText = computed(() => {
+  const seconds = Math.max(0, Number(vietQrRemainingSeconds.value || 0))
+  const minutes = Math.floor(seconds / 60)
+  const rest = seconds % 60
+  return `${String(minutes).padStart(2, '0')}:${String(rest).padStart(2, '0')}`
+})
 
+const stopVietQrCountdown = () => {
+  if (vietQrCountdownTimer) clearInterval(vietQrCountdownTimer)
+  vietQrCountdownTimer = null
+}
+
+const startVietQrCountdown = (expiresAt) => {
+  stopVietQrCountdown()
+  const update = () => {
+    vietQrRemainingSeconds.value = Math.max(0, Math.ceil((Number(expiresAt || 0) - Date.now()) / 1000))
+    if (vietQrRemainingSeconds.value <= 0) stopVietQrCountdown()
+  }
+  update()
+  vietQrCountdownTimer = setInterval(update, 1000)
+}
+
+const momoCountdownText = computed(() => {
+  const seconds = Math.max(0, Number(momoRemainingSeconds.value || 0))
+  const minutes = Math.floor(seconds / 60)
+  const rest = seconds % 60
+  return `${String(minutes).padStart(2, '0')}:${String(rest).padStart(2, '0')}`
+})
+
+const stopMomoCountdown = () => {
+  if (momoCountdownTimer) clearInterval(momoCountdownTimer)
+  momoCountdownTimer = null
+}
+
+const startMomoCountdown = (expiresAt) => {
+  stopMomoCountdown()
+  const update = () => {
+    momoRemainingSeconds.value = Math.max(0, Math.ceil((Number(expiresAt || 0) - Date.now()) / 1000))
+    if (momoRemainingSeconds.value <= 0) stopMomoCountdown()
+  }
+  update()
+  momoCountdownTimer = setInterval(update, 1000)
+}
+
+const getClientLanOrigin = async () => {
+  // Nếu khách đang truy cập bằng domain/IP khác máy chủ, URL hiện tại chính
+  // là địa chỉ có thể truy cập được. Chỉ đổi localhost sang IP LAN khi chạy
+  // demo trực tiếp trên máy phát QR.
+  const localHost = ['localhost', '127.0.0.1'].includes(window.location.hostname)
+  if (!localHost) return window.location.origin
+  try {
+    const response = await api.get('/api/pos-sync/lan-ip', { timeout: 3000 })
+    const host = response.data?.primaryIp
+    if (host) return `${window.location.protocol}//${host}:${window.location.port || '5174'}`
+  } catch (e) {}
+  return window.location.origin
+}
+
+const buildVietQrDemoImage = async (code, amount) => {
+  const clientOrigin = await getClientLanOrigin()
+  let token = ''
+  let expiresIn = 300
+  try {
+    const sessionResponse = await api.post('/api/payment/demo/create', null, {
+      params: { maHoaDon: code, soTien: amount },
+      timeout: 8000
+    })
+    token = String(sessionResponse.data?.token || '')
+    expiresIn = Math.min(300, Math.max(1, Number(sessionResponse.data?.expiresIn || 300)))
+  } catch (e) {
+    // Tương thích backend cũ chưa có /demo/create: màn hình điện thoại
+    // sẽ xác nhận qua /confirm-transfer bằng mã hóa đơn và số tiền.
+    console.warn('Backend chưa hỗ trợ phiên VietQR demo, dùng chế độ tương thích:', e)
+  }
+  const query = new URLSearchParams({ c: code, a: String(amount) })
+  if (token) query.set('t', token)
+  const qrImage = await createBrandedQrDataUrl(`${clientOrigin}/thanh-toan/vietqr-demo?${query}`, 'vietqr')
+  // Đơn online tự hủy sau 5 phút, vì vậy không để phiên QR phía giao diện dài hơn đơn hàng.
+  return { qrImage, expiresAt: Date.now() + expiresIn * 1000 }
+}
+
+const startMomoPolling = (code) => {
+  stopPaymentPolling()
+  paymentPollTimer = setInterval(async () => {
+    try {
+      const response = await api.get(`/api/payment/check-status/${code}`)
+      if (response.data?.daThanhToan) {
+        stopPaymentPolling()
+        stopMomoCountdown()
+        showMomoQrModal.value = false
+        showAppToast(`Thanh toán MoMo thành công cho đơn hàng #${code}!`, 'success')
+        router.push(currentClientUser.value?.id ? `/don-hang?code=${code}` : `/tra-cuu?code=${code}`)
+      }
+    } catch (e) {}
+  }, 3000)
+}
+
+const viewMomoOrder = () => {
+  stopPaymentPolling()
+  stopMomoCountdown()
+  showMomoQrModal.value = false
+  const code = momoOrderCode.value
+  router.push(currentClientUser.value?.id ? `/don-hang?code=${code}` : `/tra-cuu?code=${code}`)
+}
+
+const dismissMomoQrModal = () => {
+  stopPaymentPolling()
+  stopMomoCountdown()
+  showMomoQrModal.value = false
+}
 
 const stopPaymentPolling = () => {
 
@@ -2036,6 +2321,7 @@ const startPaymentPolling = (maHoaDon) => {
       if (res.data && res.data.daThanhToan) {
 
         stopPaymentPolling()
+        stopVietQrCountdown()
 
         showVietQrModal.value = false
 
@@ -2081,9 +2367,10 @@ const copyText = (text, fieldName) => {
 
 
 
-const closeVietQrModal = () => {
+const viewVietQrOrder = () => {
 
   stopPaymentPolling()
+  stopVietQrCountdown()
 
   showVietQrModal.value = false
 
@@ -2101,90 +2388,10 @@ const closeVietQrModal = () => {
 
 }
 
-
-
-const handleConfirmTransferManual = async () => {
-
-  const code = qrOrderCode.value || createdOrder.value?.maHoaDon
-
-  if (!code) return
-
-  vietQrChecking.value = true
-
-  try {
-
-    const res = await api.get(`/api/payment/check-status/${code}`)
-
-    if (res.data && res.data.daThanhToan) {
-
-      stopPaymentPolling()
-
-      showVietQrModal.value = false
-
-      showAppToast(`Thanh toán VietQR thành công!`, 'success')
-
-      if (currentClientUser.value?.id) {
-
-        router.push(`/don-hang?code=${code}`)
-
-      } else {
-
-        router.push(`/tra-cuu?code=${code}`)
-
-      }
-
-      return
-
-    }
-
-    await api.post('/api/payment/confirm-transfer', {
-
-      maHoaDon: code,
-
-      soTien: qrAmount.value || Number(createdOrder.value?.tienSauGiamGia || 0),
-
-      ghiChu: 'Khách hàng xác nhận đã chuyển khoản VietQR Napas 247'
-
-    })
-
-    stopPaymentPolling()
-
-    showVietQrModal.value = false
-
-    showAppToast(`Đã ghi nhận thanh toán đơn hàng #${code}!`, 'success')
-
-    if (currentClientUser.value?.id) {
-
-      router.push(`/don-hang?code=${code}`)
-
-    } else {
-
-      router.push(`/tra-cuu?code=${code}`)
-
-    }
-
-  } catch (err) {
-
-    stopPaymentPolling()
-
-    showVietQrModal.value = false
-
-    if (currentClientUser.value?.id) {
-
-      router.push(`/don-hang?code=${code}`)
-
-    } else {
-
-      router.push(`/tra-cuu?code=${code}`)
-
-    }
-
-  } finally {
-
-    vietQrChecking.value = false
-
-  }
-
+const dismissVietQrModal = () => {
+  stopPaymentPolling()
+  stopVietQrCountdown()
+  showVietQrModal.value = false
 }
 
 
@@ -2381,6 +2588,7 @@ const handlePlaceOrder = async () => {
 
 
 
+  if (!await verifyFrozenVoucherBeforeOrder()) return
   showConfirmOrderModal.value = true
 
 }
@@ -2389,13 +2597,15 @@ const handlePlaceOrder = async () => {
 
 const executePlaceOrder = async () => {
 
+  if (submitting.value) return
   submitting.value = true
+  createdOrder.value = null
 
   try {
 
     const subtotal = selectedSubtotal.value
 
-    const ship = shippingFee.value ?? 30000
+    const ship = shippingFee.value ?? Number(storeShippingConfig.value?.phiNgoaiThanhHaNoi ?? 30000)
 
     const disc = voucherDiscount.value
 
@@ -2413,9 +2623,9 @@ const executePlaceOrder = async () => {
 
     const fullMainCustomerName = (baseCustomerName.startsWith('Anh ') || baseCustomerName.startsWith('Chị '))
 
-      ? baseCustomerName
+        ? baseCustomerName
 
-      : salutationPrefix + baseCustomerName
+        : salutationPrefix + baseCustomerName
 
 
 
@@ -2445,8 +2655,6 @@ const executePlaceOrder = async () => {
 
       phuongThucThanhToan: paymentMethod.value,
 
-      idPhieuGiamGia: appliedVoucher.value?.id || null,
-
       donViVanChuyen: 'Giao Hàng Nhanh (GHN)',
 
       tongTien: subtotal,
@@ -2454,6 +2662,7 @@ const executePlaceOrder = async () => {
       phiVanChuyen: ship,
 
       giamGia: disc,
+      giuVoucherCu: keepPreviousVoucherValue.value,
 
       chiTiet: activeCheckoutItems.value.map(i => ({
         idChiTietSanPham: i.variantId,
@@ -2466,12 +2675,42 @@ const executePlaceOrder = async () => {
 
 
 
-    const res = await api.post('/api/hoa-don/dat-hang-online', payload)
+    const res = await api.post('/api/hoa-don/dat-hang-online', payload, { timeout: 20000 })
 
     const savedOrder = res.data
 
     createdOrder.value = savedOrder
     clearSalesMapCache()
+
+    // Backend đã ghi nhận đơn nên phải loại đúng các biến thể vừa mua khỏi
+    // giỏ ngay tại đây, không phụ thuộc bước tạo QR có thành công hay không.
+    removeMultipleFromCart(purchasedIds)
+
+    // Đơn đã được tạo thành công: đóng popup xác nhận ngay. Các bước dựng QR
+    // thuộc giai đoạn thanh toán, không được giữ khách ở trạng thái "đang đặt hàng".
+    showConfirmOrderModal.value = false
+    submitting.value = false
+
+    // MoMo mock: backend phát hành link có chữ ký và tự lấy số tiền từ hóa đơn.
+    if (paymentMethod.value === 'MOMO') {
+      const momoRes = await api.post('/api/momo/create-payment', {
+        orderId: savedOrder.maHoaDon
+      }, { timeout: 10000 })
+      if (!momoRes.data?.paymentUrl) {
+        throw new Error('Không tạo được liên kết MoMo thử nghiệm!')
+      }
+      const clientOrigin = await getClientLanOrigin()
+      const sourceUrl = new URL(momoRes.data.paymentUrl, window.location.origin)
+      const phoneUrl = `${clientOrigin}${sourceUrl.pathname}${sourceUrl.search}`
+      momoOrderCode.value = savedOrder.maHoaDon
+      momoAmount.value = Number(savedOrder?.tienSauGiamGia || savedOrder?.tongTien || payTotal)
+      momoPaymentUrl.value = phoneUrl
+      momoQrImage.value = await createBrandedQrDataUrl(phoneUrl, 'momo')
+      startMomoCountdown(momoRes.data.expiresAt)
+      showMomoQrModal.value = true
+      startMomoPolling(savedOrder.maHoaDon)
+      return
+    }
 
 
 
@@ -2523,11 +2762,11 @@ const executePlaceOrder = async () => {
 
       }
 
+      const vietQrSession = await buildVietQrDemoImage(orderCode, orderTotal)
+      vietQrData.value.vietQrUrl = vietQrSession.qrImage
+      startVietQrCountdown(vietQrSession.expiresAt)
 
 
-      removeMultipleFromCart(purchasedIds)
-
-      showConfirmOrderModal.value = false
 
       showVietQrModal.value = true
 
@@ -2559,10 +2798,6 @@ const executePlaceOrder = async () => {
 
       if (vnpRes.data && vnpRes.data.paymentUrl) {
 
-        removeMultipleFromCart(purchasedIds)
-
-        showConfirmOrderModal.value = false
-
         const width = 850
 
         const height = 750
@@ -2573,11 +2808,11 @@ const executePlaceOrder = async () => {
 
         window.open(
 
-          vnpRes.data.paymentUrl,
+            vnpRes.data.paymentUrl,
 
-          'VNPayPaymentPopup',
+            'VNPayPaymentPopup',
 
-          `width=${width},height=${height},top=${top},left=${left},resizable=yes,scrollbars=yes,status=yes`
+            `width=${width},height=${height},top=${top},left=${left},resizable=yes,scrollbars=yes,status=yes`
 
         )
 
@@ -2663,8 +2898,6 @@ const executePlaceOrder = async () => {
 
     // Nếu là COD
 
-    removeMultipleFromCart(purchasedIds)
-
     showConfirmOrderModal.value = false
 
     showAppToast(`Đặt hàng thành công! Mã đơn hàng #${savedOrder.maHoaDon}`, 'success')
@@ -2690,8 +2923,23 @@ const executePlaceOrder = async () => {
   } catch (err) {
 
     console.error('Lỗi đặt hàng:', err)
-
-    await showAppAlert(err.response?.data?.message || 'Không thể hoàn tất đơn hàng. Vui lòng thử lại sau!', 'Lỗi đặt hàng', 'error')
+    // Đóng lớp xác nhận trước khi mở dialog lỗi để dialog không bị che phía sau.
+    showConfirmOrderModal.value = false
+    if (createdOrder.value?.maHoaDon) {
+      const code = createdOrder.value.maHoaDon
+      showConfirmOrderModal.value = false
+      await showAppAlert(
+        `Đơn hàng #${code} đã được tạo nhưng chưa mở được màn thanh toán. Bạn có thể tiếp tục thanh toán trong trang đơn hàng.`,
+        'Đơn hàng đã được ghi nhận',
+        'warning'
+      )
+      router.push(currentClientUser.value?.id ? `/don-hang?code=${code}` : `/tra-cuu?code=${code}`)
+    } else {
+      const timeoutMessage = err?.code === 'ECONNABORTED'
+        ? 'Hệ thống phản hồi quá lâu. Vui lòng kiểm tra danh sách đơn hàng trước khi thử lại.'
+        : (err.response?.data?.message || 'Không thể hoàn tất đơn hàng. Vui lòng thử lại sau!')
+      await showAppAlert(timeoutMessage, 'Lỗi đặt hàng', 'error')
+    }
 
   } finally {
 
@@ -2719,7 +2967,7 @@ const loadRecommendedProducts = async () => {
 
     const res = await api.get('/api/san-pham', {
 
-      params: { page: 0, size: 8, trangThai: 1 }
+      params: { page: 0, size: 8, trangThai: 1, conHang: true, _ts: Date.now() }
 
     })
 
@@ -2743,7 +2991,7 @@ const loadSampleProductToCart = async () => {
 
   try {
 
-    const res = await api.get('/api/san-pham', { params: { page: 0, size: 5, trangThai: 1 } })
+    const res = await api.get('/api/san-pham', { params: { page: 0, size: 5, trangThai: 1, conHang: true, _ts: Date.now() } })
 
     const list = res.data?.content || (Array.isArray(res.data) ? res.data : [])
 
@@ -2803,11 +3051,11 @@ const syncCartStock = async () => {
 
       if (res.data) {
 
-        const freshStock = res.data.soLuong != null 
+        const freshStock = res.data.soLuong != null
 
-          ? res.data.soLuong 
+            ? res.data.soLuong
 
-          : (res.data.soLuongTon != null ? res.data.soLuongTon : 0)
+            : (res.data.soLuongTon != null ? res.data.soLuongTon : 0)
 
         item.maxStock = freshStock
 
@@ -2817,9 +3065,9 @@ const syncCartStock = async () => {
 
         const prodStatus = (res.data.idSanPham?.trangThai != null)
 
-          ? Number(res.data.idSanPham.trangThai)
+            ? Number(res.data.idSanPham.trangThai)
 
-          : (res.data.sanPham?.trangThai != null ? Number(res.data.sanPham.trangThai) : 1)
+            : (res.data.sanPham?.trangThai != null ? Number(res.data.sanPham.trangThai) : 1)
 
 
 
@@ -2889,7 +3137,7 @@ const syncCartStock = async () => {
 
         if (false) {
 
-        // sync image done
+          // sync image done
 
           updated = true
 
@@ -2967,16 +3215,25 @@ onMounted(async () => {
 
   loadRecommendedProducts()
 
-  await fetchPublicVouchers()
-  autoApplyBestVoucher()
+  await Promise.all([
+    fetchPublicVouchers(),
+    refreshOnlineShippingConfig({ forceRefresh: true })
+  ])
+
+  const syncOnlineShipping = async () => {
+    invalidateShippingConfigCache()
+    await refreshOnlineShippingConfig({ forceRefresh: true })
+    await updateGhnShipping()
+  }
 
   const onWindowFocusVouchers = () => {
-    fetchPublicVouchers()
+    syncOnlineShipping()
   }
   window.addEventListener('focus', onWindowFocusVouchers)
+  window.addEventListener('shipping-config-updated', syncOnlineShipping)
   const voucherPollTimer = setInterval(() => {
-    fetchPublicVouchers()
-  }, 10000)
+    syncOnlineShipping()
+  }, 15000)
 
   const allData = await loadAdministrativeData()
 
@@ -2988,7 +3245,7 @@ onMounted(async () => {
 
   await reloadWards(selectedProvince.value)
 
-  updateGhnShipping()
+  await updateGhnShipping()
 
 })
 
@@ -2997,6 +3254,9 @@ onMounted(async () => {
 onUnmounted(() => {
 
   stopVnpayTracking()
+  stopPaymentPolling()
+  stopMomoCountdown()
+  stopVietQrCountdown()
 
 })
 
@@ -3092,7 +3352,7 @@ const formatDate = (dateStr) => {
 
               <span class="m-label">💳 Phương thức:</span>
 
-              <span class="m-val font-semibold">{{ paymentMethod === 'VNPAY' ? 'Cổng thanh toán VNPAY' : (paymentMethod === 'VIETQR' ? 'Chuyển khoản VietQR (Napas 247)' : 'Thanh toán khi nhận hàng (COD)') }}</span>
+              <span class="m-val font-semibold">{{ paymentMethod === 'MOMO' ? 'Ví MoMo - Chế độ thử nghiệm' : (paymentMethod === 'VNPAY' ? 'Cổng thanh toán VNPAY' : (paymentMethod === 'VIETQR' ? 'Chuyển khoản VietQR (Napas 247)' : 'Thanh toán khi nhận hàng (COD)')) }}</span>
 
             </div>
 
@@ -3156,7 +3416,7 @@ const formatDate = (dateStr) => {
 
 
 
-        <div class="container-client page-body-container">
+    <div class="container-client page-body-container">
 
       <!-- BỐ CỤC 2 CỘT CHUẨN COOLMATE (LUÔN HIỂN THỊ ĐẦY ĐỦ FORM & GIỎ HÀNG) -->
 
@@ -3210,11 +3470,11 @@ const formatDate = (dateStr) => {
 
                   <input
 
-                    type="checkbox"
+                      type="checkbox"
 
-                    :checked="isAllSelected"
+                      :checked="isAllSelected"
 
-                    @change="toggleSelectAll"
+                      @change="toggleSelectAll"
 
                   />
 
@@ -3244,13 +3504,13 @@ const formatDate = (dateStr) => {
 
               <div
 
-                v-for="item in cartItems"
+                  v-for="item in cartItems"
 
-                :key="item.variantId"
+                  :key="item.variantId"
 
-                class="cart-item-table-row"
+                  class="cart-item-table-row"
 
-                :class="{ 'row-discontinued': item.isDiscontinued }"
+                  :class="{ 'row-discontinued': item.isDiscontinued }"
 
               >
 
@@ -3262,13 +3522,13 @@ const formatDate = (dateStr) => {
 
                     <input
 
-                      type="checkbox"
+                        type="checkbox"
 
-                      :value="item.variantId"
+                        :value="item.variantId"
 
-                      v-model="selectedItemIds"
+                        v-model="selectedItemIds"
 
-                      :disabled="item.isDiscontinued || (item.maxStock != null && item.maxStock <= 0)"
+                        :disabled="item.isDiscontinued || (item.maxStock != null && item.maxStock <= 0)"
 
                     />
 
@@ -3282,13 +3542,13 @@ const formatDate = (dateStr) => {
 
                     <img
 
-                      :src="resolveProductImg(item)"
+                        :src="resolveProductImg(item)"
 
-                      :alt="item.productName"
+                        :alt="item.productName"
 
-                      class="prod-table-pic"
+                        class="prod-table-pic"
 
-                      @error="onImgError"
+                        @error="onImgError"
 
                     />
 
@@ -3354,9 +3614,9 @@ const formatDate = (dateStr) => {
 
                   <span
 
-                    v-if="item.price > item.discountPrice && item.discountPrice > 0"
+                      v-if="item.price > item.discountPrice && item.discountPrice > 0"
 
-                    class="discount-percent-badge"
+                      class="discount-percent-badge"
 
                   >
 
@@ -3382,38 +3642,38 @@ const formatDate = (dateStr) => {
 
                     <button
 
-                      type="button"
+                        type="button"
 
-                      class="qty-pill-btn"
+                        class="qty-pill-btn"
 
-                      :disabled="item.isDiscontinued || item.quantity <= 1"
+                        :disabled="item.isDiscontinued || item.quantity <= 1"
 
-                      @click="handleQtyChange(item.variantId, -1, item.quantity, item.maxStock)"
+                        @click="handleQtyChange(item.variantId, -1, item.quantity, item.maxStock)"
 
                     >−</button>
 
                     <input
-                      type="number"
-                      class="qty-pill-input"
-                      :value="item.quantity"
-                      min="1"
-                      :max="item.maxStock != null ? item.maxStock : 99"
-                      :disabled="item.isDiscontinued"
-                      @input="handleQtyInput(item.variantId, $event, item.maxStock)"
-                      @change="handleQtyBlur(item.variantId, $event, item.maxStock)"
-                      @blur="handleQtyBlur(item.variantId, $event, item.maxStock)"
-                      @keydown.enter="$event.target.blur()"
+                        type="number"
+                        class="qty-pill-input"
+                        :value="item.quantity"
+                        min="1"
+                        :max="item.maxStock != null ? item.maxStock : 99"
+                        :disabled="item.isDiscontinued"
+                        @input="handleQtyInput(item.variantId, $event, item.maxStock)"
+                        @change="handleQtyBlur(item.variantId, $event, item.maxStock)"
+                        @blur="handleQtyBlur(item.variantId, $event, item.maxStock)"
+                        @keydown.enter="$event.target.blur()"
                     />
 
                     <button
 
-                      type="button"
+                        type="button"
 
-                      class="qty-pill-btn"
+                        class="qty-pill-btn"
 
-                      :disabled="item.isDiscontinued || (item.maxStock != null && item.quantity >= item.maxStock)"
+                        :disabled="item.isDiscontinued || (item.maxStock != null && item.quantity >= item.maxStock)"
 
-                      @click="handleQtyChange(item.variantId, 1, item.quantity, item.maxStock)"
+                        @click="handleQtyChange(item.variantId, 1, item.quantity, item.maxStock)"
 
                     >+</button>
 
@@ -3435,15 +3695,15 @@ const formatDate = (dateStr) => {
 
                   <button
 
-                    type="button"
+                      type="button"
 
-                    class="btn-trash-row"
+                      class="btn-trash-row"
 
-                    title="Xóa sản phẩm khỏi giỏ hàng"
+                      title="Xóa sản phẩm khỏi giỏ hàng"
 
-                    aria-label="Xóa sản phẩm khỏi giỏ hàng"
+                      aria-label="Xóa sản phẩm khỏi giỏ hàng"
 
-                    @click="handleRemove(item.variantId, item.productName)"
+                      @click="handleRemove(item.variantId, item.productName)"
 
                   >
 
@@ -3507,15 +3767,7 @@ const formatDate = (dateStr) => {
 
                 <span class="sum-label">Tổng tiền hàng:</span>
 
-                <span class="sum-val font-semibold">{{ formatCurrency(originalSubtotal) }}</span>
-
-              </div>
-
-              <div v-if="campaignDiscount > 0" class="sum-row-item text-green">
-
-                <span class="sum-label">Giảm giá theo đợt:</span>
-
-                <span class="sum-val font-semibold text-green">- {{ formatCurrency(campaignDiscount) }}</span>
+                <span class="sum-val font-semibold">{{ formatCurrency(selectedSubtotal) }}</span>
 
               </div>
 
@@ -3531,13 +3783,13 @@ const formatDate = (dateStr) => {
 
               <button
 
-                type="button"
+                  type="button"
 
-                class="btn-action-proceed"
+                  class="btn-action-proceed"
 
-                :disabled="selectedItemIds.length === 0"
+                  :disabled="selectedItemIds.length === 0"
 
-                @click="goToCheckoutStep"
+                  @click="goToCheckoutStep"
 
               >
 
@@ -3585,323 +3837,49 @@ const formatDate = (dateStr) => {
 
         <div class="checkout-split-grid">
 
-        <!-- ============================================== -->
+          <!-- ============================================== -->
 
-        <!-- CỘT TRÁI: THÔNG TIN KHÁCH HÀNG & GIAO HÀNG & PHƯƠNG THỨC -->
+          <!-- CỘT TRÁI: THÔNG TIN KHÁCH HÀNG & GIAO HÀNG & PHƯƠNG THỨC -->
 
-        <!-- ============================================== -->
+          <!-- ============================================== -->
 
-        <div class="left-delivery-column">
+          <div class="left-delivery-column">
 
-          <!-- 1. Banner tài khoản đăng nhập -->
+            <!-- 1. Banner tài khoản đăng nhập -->
 
-          <div class="auth-helper-banner">
+            <div class="auth-helper-banner">
 
-            <div v-if="isClientLoggedIn" class="logged-in-user-tag">
+              <div v-if="isClientLoggedIn" class="logged-in-user-tag">
 
-              <span class="user-icon">👤</span>
+                <span class="user-icon">👤</span>
 
-              <span>Đang đặt hàng với tài khoản: <strong>{{ currentClientUser?.name }}</strong> ({{ currentClientUser?.email || currentClientUser?.phone }})</span>
-
-            </div>
-
-            <div v-else class="guest-auth-actions">
-
-              <span class="auth-ask">Đã có tài khoản?</span>
-
-              <button type="button" class="btn-auth-link" @click="openLogin">Đăng nhập</button>
-
-              <!-- hidden google button -->
-
-              <button v-if="false" type="button" class="btn-google-cart-quick" @click="openGoogleLogin">
-
-                <svg viewBox="0 0 24 24" width="18" height="18">
-
-                  <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"/>
-
-                  <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"/>
-
-                  <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z"/>
-
-                  <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z"/>
-
-                </svg>
-
-                <span>Tiếp tục với Google</span>
-
-              </button>
-
-            </div>
-
-          </div>
-
-
-
-          <!-- 2. Form Thông tin người nhận hàng (Đầy đủ tiêu đề rõ ràng từng trường) -->
-
-          <div class="section-card-panel">
-
-            <div class="panel-header-with-action">
-
-              <h3 class="panel-section-title">Thông tin giao hàng</h3>
-
-              <button
-
-
-
-                type="button"
-
-                v-if="false"
-
-                class="btn-manage-addr-trigger"
-
-                @click="openAddressModal"
-
-                title="Xem và quản lý tất cả các địa chỉ đã lưu"
-
-              >
-
-                📍 Sổ địa chỉ ({{ savedAddresses.length }})
-
-              </button>
-
-            </div>
-
-
-
-            <div class="form-salutation-name-phone-row">
-
-              <div class="form-group-field field-fullname">
-
-                <label class="checkout-field-label">Họ và tên <span class="req-star">*</span></label>
-
-                <input
-
-                  type="text"
-
-                  v-model="customerName"
-
-                  placeholder="Nhập họ tên của bạn"
-
-                  class="form-input-text"
-
-                  :class="{ 'input-field-error': errors.customerName }"
-
-                  @input="clearError('customerName')"
-
-                />
-
-                <span v-if="errors.customerName" class="field-error-text">{{ errors.customerName }}</span>
+                <span>Đang đặt hàng với tài khoản: <strong>{{ currentClientUser?.name }}</strong> ({{ currentClientUser?.email || currentClientUser?.phone }})</span>
 
               </div>
 
+              <div v-else class="guest-auth-actions">
 
+                <span class="auth-ask">Đã có tài khoản?</span>
 
-              <div class="form-group-field field-phone">
+                <button type="button" class="btn-auth-link" @click="openLogin">Đăng nhập</button>
 
-                <label class="checkout-field-label">Số điện thoại <span class="req-star">*</span></label>
+                <!-- hidden google button -->
 
-                <input
+                <button v-if="false" type="button" class="btn-google-cart-quick" @click="openGoogleLogin">
 
-                  type="tel"
+                  <svg viewBox="0 0 24 24" width="18" height="18">
 
-                  v-model="customerPhone"
+                    <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"/>
 
-                  placeholder="Nhập số điện thoại"
+                    <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"/>
 
-                  class="form-input-text"
+                    <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z"/>
 
-                  :class="{ 'input-field-error': errors.customerPhone }"
+                    <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z"/>
 
-                  @input="clearError('customerPhone')"
+                  </svg>
 
-                />
-
-                <span v-if="errors.customerPhone" class="field-error-text">{{ errors.customerPhone }}</span>
-
-              </div>
-
-            </div>
-
-
-
-            <div class="form-group-field mt-3">
-
-              <label class="checkout-field-label">Email <span class="req-star">*</span></label>
-
-              <input
-
-                type="email"
-
-                v-model="customerEmail"
-
-                placeholder="Nhập email của bạn"
-
-                class="form-input-text"
-
-                :class="{ 'input-field-error': errors.customerEmail }"
-
-                @input="clearError('customerEmail')"
-
-              />
-
-              <span v-if="errors.customerEmail" class="field-error-text">{{ errors.customerEmail }}</span>
-
-            </div>
-
-
-
-            <!-- ĐỊA CHỈ GIAO HÀNG (Có tiêu đề rõ ràng từng ô) -->
-
-            <div class="form-group-field mt-3">
-
-              <label class="checkout-field-label">Địa chỉ chi tiết (Số nhà, ngõ, tên đường...) <span class="req-star">*</span></label>
-
-              <input
-
-                type="text"
-
-                v-model="streetAddress"
-
-                placeholder="Nhập địa chỉ (số nhà, ngõ, tên đường...)"
-
-                class="form-input-text"
-
-                :class="{ 'input-field-error': errors.streetAddress }"
-
-                @input="clearError('streetAddress')"
-
-              />
-
-              <span v-if="errors.streetAddress" class="field-error-text">{{ errors.streetAddress }}</span>
-
-            </div>
-
-
-
-            <div class="form-grid-2 mt-3">
-
-              <div class="form-group-field">
-
-                <label class="checkout-field-label">Tỉnh / Thành phố <span class="req-star">*</span></label>
-
-                <select
-
-                  v-model="selectedProvince"
-
-                  @change="onProvinceChange"
-
-                  class="form-input-select"
-
-                  :class="{ 'input-field-error': errors.selectedProvince }"
-
-                >
-
-                  <option value="" disabled selected>-- Chọn Tỉnh / Thành phố --</option>
-
-                  <option v-for="p in provincesList" :key="p.name || p" :value="p.name || p">
-
-                    {{ p.name || p }}
-
-                  </option>
-
-                </select>
-
-                <span v-if="errors.selectedProvince" class="field-error-text">{{ errors.selectedProvince }}</span>
-
-              </div>
-
-
-
-              <div class="form-group-field">
-
-                <label class="checkout-field-label">Phường / Xã <span class="req-star">*</span></label>
-
-                <select
-
-                  v-model="selectedWard"
-
-                  @change="clearError('selectedWard'); updateGhnShipping()"
-
-                  class="form-input-select"
-
-                  :disabled="!selectedProvince"
-
-                  :class="{ 'input-field-error': errors.selectedWard }"
-
-                >
-
-                  <option value="" disabled selected>-- Chọn Phường / Xã --</option>
-
-                  <option v-for="w in currentWards" :key="w.name || w" :value="w.name || w">
-
-                    {{ w.name || w }}
-
-                  </option>
-
-                </select>
-
-                <span v-if="errors.selectedWard" class="field-error-text">{{ errors.selectedWard }}</span>
-
-              </div>
-
-            </div>
-
-
-
-
-
-            <!-- THANH THAO TÁC ĐỊA CHỈ CHO KHÁCH HÀNG ĐÃ ĐĂNG NHẬP (CÓ NÚT THÊM ĐỊA CHỈ MỚI) -->
-
-            <div v-if="isClientLoggedIn" class="address-book-toolbar mt-3">
-
-              <div class="abt-left">
-
-                <span v-if="savedAddresses.length > 0" class="abt-info">
-
-                  <span class="abt-dot">✓</span> Địa chỉ đang chọn: <strong>{{ savedAddresses.find(a => a.id === selectedAddressId)?.diaChiCuThe || streetAddress || 'Mặc định' }}</strong>
-
-                </span>
-
-                <span v-else class="abt-info text-muted">
-
-                  Bạn chưa có địa chỉ nào được lưu
-
-                </span>
-
-              </div>
-
-              <div class="abt-right">
-
-                <button
-
-                  type="button"
-
-                  v-if="false"
-
-                  class="btn-add-new-addr-action"
-
-                  @click="openAddAddressForm(); addressModalVisible = true"
-
-                >
-
-                  + Thêm địa chỉ mới
-
-                </button>
-
-                <button
-
-
-
-                  type="button"
-
-                  class="btn-open-addr-list-action"
-
-                  @click="openAddressModal"
-
-                >
-
-                  Đổi địa chỉ{{ savedAddresses.length > 0 ? ` (${savedAddresses.length})` : '' }}
+                  <span>Tiếp tục với Google</span>
 
                 </button>
 
@@ -3909,43 +3887,317 @@ const formatDate = (dateStr) => {
 
             </div>
 
-            <div v-if="false" class="delivery-schedule-notice mt-2">
+
+
+            <!-- 2. Form Thông tin người nhận hàng (Đầy đủ tiêu đề rõ ràng từng trường) -->
+
+            <div class="section-card-panel">
+
+              <div class="panel-header-with-action">
+
+                <h3 class="panel-section-title">Thông tin giao hàng</h3>
+
+                <button
 
 
 
+                    type="button"
+
+                    v-if="false"
+
+                    class="btn-manage-addr-trigger"
+
+                    @click="openAddressModal"
+
+                    title="Xem và quản lý tất cả các địa chỉ đã lưu"
+
+                >
+
+                  📍 Sổ địa chỉ ({{ savedAddresses.length }})
+
+                </button>
+
+              </div>
 
 
-            </div>
 
-          </div>
+              <div class="form-salutation-name-phone-row">
+
+                <div class="form-group-field field-fullname">
+
+                  <label class="checkout-field-label">Họ và tên <span class="req-star">*</span></label>
+
+                  <input
+
+                      type="text"
+
+                      v-model="customerName"
+
+                      placeholder="Nhập họ tên của bạn"
+
+                      class="form-input-text"
+
+                      :class="{ 'input-field-error': errors.customerName }"
+
+                      @input="clearError('customerName')"
+
+                  />
+
+                  <span v-if="errors.customerName" class="field-error-text">{{ errors.customerName }}</span>
+
+                </div>
 
 
 
-          <!-- 3. Đơn vị vận chuyển (GHN Express thiết kế siêu gọn nhẹ) -->
+                <div class="form-group-field field-phone">
 
-          <div class="section-card-panel shipping-panel-slim mt-3">
+                  <label class="checkout-field-label">Số điện thoại <span class="req-star">*</span></label>
 
-            <h3 class="panel-section-title shipping-title-slim">Hình thức vận chuyển</h3>
+                  <input
 
-            <div class="shipping-carrier-compact">
+                      type="tel"
 
-              <div class="scc-left">
+                      v-model="customerPhone"
 
-                <input type="radio" checked readonly class="scc-radio" />
+                      placeholder="Nhập số điện thoại"
 
-                <img src="/img/ghn-brand-logo.png" alt="GHN Express" class="scc-logo" />
+                      class="form-input-text"
 
-                <div class="scc-info-group">
+                      :class="{ 'input-field-error': errors.customerPhone }"
 
-                  <span class="scc-title">Giao Hàng Nhanh (GHN Express)</span>
+                      @input="clearError('customerPhone')"
 
-                  <span v-if="ghnLeadTime" class="scc-leadtime-badge"> • {{ ghnLeadTime }}</span>
+                  />
+
+                  <span v-if="errors.customerPhone" class="field-error-text">{{ errors.customerPhone }}</span>
 
                 </div>
 
               </div>
 
-              <div class="scc-right">
+
+
+              <div class="form-group-field mt-3">
+
+                <label class="checkout-field-label">Email <span class="req-star">*</span></label>
+
+                <input
+
+                    type="email"
+
+                    v-model="customerEmail"
+
+                    placeholder="Nhập email của bạn"
+
+                    class="form-input-text"
+
+                    :class="{ 'input-field-error': errors.customerEmail }"
+
+                    @input="clearError('customerEmail')"
+
+                />
+
+                <span v-if="errors.customerEmail" class="field-error-text">{{ errors.customerEmail }}</span>
+
+              </div>
+
+
+
+              <!-- ĐỊA CHỈ GIAO HÀNG (Có tiêu đề rõ ràng từng ô) -->
+
+              <div class="form-group-field mt-3">
+
+                <label class="checkout-field-label">Địa chỉ chi tiết (Số nhà, ngõ, tên đường...) <span class="req-star">*</span></label>
+
+                <input
+
+                    type="text"
+
+                    v-model="streetAddress"
+
+                    placeholder="Nhập địa chỉ (số nhà, ngõ, tên đường...)"
+
+                    class="form-input-text"
+
+                    :class="{ 'input-field-error': errors.streetAddress }"
+
+                    @input="clearError('streetAddress')"
+
+                />
+
+                <span v-if="errors.streetAddress" class="field-error-text">{{ errors.streetAddress }}</span>
+
+              </div>
+
+
+
+              <div class="form-grid-2 mt-3">
+
+                <div class="form-group-field">
+
+                  <label class="checkout-field-label">Tỉnh / Thành phố <span class="req-star">*</span></label>
+
+                  <select
+
+                      v-model="selectedProvince"
+
+                      @change="onProvinceChange"
+
+                      class="form-input-select"
+
+                      :class="{ 'input-field-error': errors.selectedProvince }"
+
+                  >
+
+                    <option value="" disabled selected>-- Chọn Tỉnh / Thành phố --</option>
+
+                    <option v-for="p in provincesList" :key="p.name || p" :value="p.name || p">
+
+                      {{ p.name || p }}
+
+                    </option>
+
+                  </select>
+
+                  <span v-if="errors.selectedProvince" class="field-error-text">{{ errors.selectedProvince }}</span>
+
+                </div>
+
+
+
+                <div class="form-group-field">
+
+                  <label class="checkout-field-label">Phường / Xã <span class="req-star">*</span></label>
+
+                  <select
+
+                      v-model="selectedWard"
+
+                      @change="clearError('selectedWard'); updateGhnShipping()"
+
+                      class="form-input-select"
+
+                      :disabled="!selectedProvince"
+
+                      :class="{ 'input-field-error': errors.selectedWard }"
+
+                  >
+
+                    <option value="" disabled selected>-- Chọn Phường / Xã --</option>
+
+                    <option v-for="w in currentWards" :key="w.name || w" :value="w.name || w">
+
+                      {{ w.name || w }}
+
+                    </option>
+
+                  </select>
+
+                  <span v-if="errors.selectedWard" class="field-error-text">{{ errors.selectedWard }}</span>
+
+                </div>
+
+              </div>
+
+
+
+
+
+              <!-- THANH THAO TÁC ĐỊA CHỈ CHO KHÁCH HÀNG ĐÃ ĐĂNG NHẬP (CÓ NÚT THÊM ĐỊA CHỈ MỚI) -->
+
+              <div v-if="isClientLoggedIn" class="address-book-toolbar mt-3">
+
+                <div class="abt-left">
+
+                <span v-if="savedAddresses.length > 0" class="abt-info">
+
+                  <span class="abt-dot">✓</span> Địa chỉ đang chọn: <strong>{{ fullDeliveryAddress }}</strong>
+
+                </span>
+
+                  <span v-else class="abt-info text-muted">
+
+                  Bạn chưa có địa chỉ nào được lưu
+
+                </span>
+
+                </div>
+
+                <div class="abt-right">
+
+                  <button
+
+                      type="button"
+
+                      v-if="false"
+
+                      class="btn-add-new-addr-action"
+
+                      @click="openAddAddressForm(); addressModalVisible = true"
+
+                  >
+
+                    + Thêm địa chỉ mới
+
+                  </button>
+
+                  <button
+
+
+
+                      type="button"
+
+                      class="btn-open-addr-list-action"
+
+                      @click="openAddressModal"
+
+                  >
+
+                    Đổi địa chỉ{{ savedAddresses.length > 0 ? ` (${savedAddresses.length})` : '' }}
+
+                  </button>
+
+                </div>
+
+              </div>
+
+              <div v-if="false" class="delivery-schedule-notice mt-2">
+
+
+
+
+
+              </div>
+
+            </div>
+
+
+
+            <!-- 3. Đơn vị vận chuyển (GHN Express thiết kế siêu gọn nhẹ) -->
+
+            <div class="section-card-panel shipping-panel-slim mt-3">
+
+              <h3 class="panel-section-title shipping-title-slim">Hình thức vận chuyển</h3>
+
+              <div class="shipping-carrier-compact">
+
+                <div class="scc-left">
+
+                  <input type="radio" checked readonly class="scc-radio" />
+
+                  <img src="/img/ghn-brand-logo.png" alt="GHN Express" class="scc-logo" />
+
+                  <div class="scc-info-group">
+
+                    <span class="scc-title">Giao Hàng Nhanh (GHN Express)</span>
+
+                    <span v-if="ghnLeadTime" class="scc-leadtime-badge"> • {{ ghnLeadTime }}</span>
+
+                  </div>
+
+                </div>
+
+                <div class="scc-right">
 
                 <span class="scc-price">
 
@@ -3975,117 +4227,134 @@ const formatDate = (dateStr) => {
 
                 </span>
 
+                </div>
+
               </div>
 
             </div>
 
-          </div>
+
+
+            <!-- 4. Phương thức thanh toán -->
+
+            <div class="section-card-panel mt-4">
+
+              <h3 class="panel-section-title">Phương thức thanh toán</h3>
 
 
 
-          <!-- 4. Phương thức thanh toán (COD & VNPAY) - KHÔNG CÓ MOMO & SHOPEEPAY -->
+              <div class="payment-methods-stack">
 
-          <div class="section-card-panel mt-4">
+                <!-- Lựa chọn 1: COD -->
 
-            <h3 class="panel-section-title">Phương thức thanh toán</h3>
+                <label class="payment-choice-card" :class="{ active: paymentMethod === 'COD' }">
 
+                  <div class="choice-radio-wrap">
 
-
-            <div class="payment-methods-stack">
-
-              <!-- Lựa chọn 1: COD -->
-
-              <label class="payment-choice-card" :class="{ active: paymentMethod === 'COD' }">
-
-                <div class="choice-radio-wrap">
-
-                  <input type="radio" value="COD" v-model="paymentMethod" name="payMethod" />
-
-                </div>
-
-                <div class="choice-icon-wrap">
-
-                  <img src="/img/cod-truck.png" alt="COD" class="cod-truck-logo-img" />
-
-                </div>
-
-                <div class="choice-info-wrap">
-
-                  <strong class="choice-title">Thanh toán khi nhận hàng (COD)</strong>
-
-                  <span class="choice-desc">Quý khách thanh toán tiền mặt trực tiếp cho nhân viên giao nhận khi nhận hàng.</span>
-
-                </div>
-
-              </label><div style="display:none"><div>
-
-                </div>
-
-              </div>
-
-
-
-              <!-- Lựa chọn 2: VietQR (Napas 247) -->
-
-              <label class="payment-choice-card" :class="{ active: paymentMethod === 'VIETQR' }">
-
-                <div class="choice-radio-wrap">
-
-                  <input type="radio" value="VIETQR" v-model="paymentMethod" name="payMethod" />
-
-                </div>
-
-                <div class="choice-icon-wrap vietqr-badge-icon">
-
-                  <span class="vietqr-mini-brand">VietQR</span>
-
-                </div>
-
-                <div class="choice-info-wrap">
-
-                  <div class="title-with-pill">
-
-                    <strong class="choice-title">Chuyển khoản VietQR (Napas 247)</strong>
-
-                    <span class="pay-rec-badge">Khuyên dùng</span>
+                    <input type="radio" value="COD" v-model="paymentMethod" name="payMethod" />
 
                   </div>
 
-                  <span class="choice-desc">Quét mã QR qua ứng dụng Ngân hàng (MB, Techcombank, VCB,...) hoặc ví điện tử, tự động khớp lệnh tức thì.</span>
+                  <div class="choice-icon-wrap">
 
-                </div>
+                    <img src="/img/cod-truck.png" alt="COD" class="cod-truck-logo-img" />
 
-              </label>
+                  </div>
+
+                  <div class="choice-info-wrap">
+
+                    <strong class="choice-title">Thanh toán khi nhận hàng (COD)</strong>
+
+                    <span class="choice-desc">Quý khách thanh toán tiền mặt trực tiếp cho nhân viên giao nhận khi nhận hàng.</span>
+
+                  </div>
+
+                </label><div style="display:none"><div>
+
+              </div>
+
+              </div>
+
+                <!-- Lựa chọn 4: MoMo mock, sẵn sàng thay bằng Sandbox thật -->
+                <label class="payment-choice-card" :class="{ active: paymentMethod === 'MOMO' }">
+                  <div class="choice-radio-wrap">
+                    <input type="radio" value="MOMO" v-model="paymentMethod" name="payMethod" />
+                  </div>
+                  <div class="choice-icon-wrap" style="background:#a50064;color:#fff;border-radius:12px;font-weight:900;font-size:12px;">momo</div>
+                  <div class="choice-info-wrap">
+                    <div class="title-with-pill">
+                      <strong class="choice-title">Thanh toán bằng Ví MoMo</strong>
+                      <span class="pay-rec-badge" style="background:#fce7f3;color:#9d174d;">Thử nghiệm</span>
+                    </div>
+                    <span class="choice-desc">Mô phỏng cổng MoMo để kiểm thử dự án, không phát sinh tiền thật.</span>
+                  </div>
+                </label>
 
 
 
-              <!-- Lựa chọn 3: VNPAY -->
+                <!-- Lựa chọn 2: VietQR (Napas 247) -->
 
-              <label class="payment-choice-card" :class="{ active: paymentMethod === 'VNPAY' }">
+                <label class="payment-choice-card" :class="{ active: paymentMethod === 'VIETQR' }">
 
-                <div class="choice-radio-wrap">
+                  <div class="choice-radio-wrap">
 
-                  <input type="radio" value="VNPAY" v-model="paymentMethod" name="payMethod" />
+                    <input type="radio" value="VIETQR" v-model="paymentMethod" name="payMethod" />
 
-                </div>
+                  </div>
 
-                <div class="choice-icon-wrap">
+                  <div class="choice-icon-wrap vietqr-badge-icon">
 
-                  <img src="https://sandbox.vnpayment.vn/paymentv2/Images/brands/logo.svg" alt="VNPAY" class="vnpay-logo-img" />
+                    <span class="vietqr-mini-brand">VietQR</span>
 
-                </div>
+                  </div>
 
-                <div class="choice-info-wrap">
+                  <div class="choice-info-wrap">
 
-                  <strong class="choice-title">Cổng thanh toán trực tuyến VNPAY</strong>
+                    <div class="title-with-pill">
 
-                  <span class="choice-desc">Quét mã VNPAY-QR qua ứng dụng Ngân hàng hoặc thẻ ATM / Internet Banking / Visa.</span>
+                      <strong class="choice-title">Chuyển khoản VietQR (Napas 247)</strong>
 
-                </div>
+                      <span class="pay-rec-badge">Khuyên dùng</span>
 
-              </label><div style="display:none"><div>
+                    </div>
 
-                </div>
+                    <span class="choice-desc">Quét mã QR qua ứng dụng Ngân hàng (MB, Techcombank, VCB,...) hoặc ví điện tử, tự động khớp lệnh tức thì.</span>
+
+                  </div>
+
+                </label>
+
+
+
+                <!-- Lựa chọn 3: VNPAY -->
+
+                <label class="payment-choice-card" :class="{ active: paymentMethod === 'VNPAY' }">
+
+                  <div class="choice-radio-wrap">
+
+                    <input type="radio" value="VNPAY" v-model="paymentMethod" name="payMethod" />
+
+                  </div>
+
+                  <div class="choice-icon-wrap">
+
+                    <img src="https://sandbox.vnpayment.vn/paymentv2/Images/brands/logo.svg" alt="VNPAY" class="vnpay-logo-img" />
+
+                  </div>
+
+                  <div class="choice-info-wrap">
+
+                    <strong class="choice-title">Cổng thanh toán trực tuyến VNPAY</strong>
+
+                    <span class="choice-desc">Quét mã VNPAY-QR qua ứng dụng Ngân hàng hoặc thẻ ATM / Internet Banking / Visa.</span>
+
+                  </div>
+
+                </label><div style="display:none"><div>
+
+              </div>
+
+              </div>
 
               </div>
 
@@ -4093,33 +4362,31 @@ const formatDate = (dateStr) => {
 
           </div>
 
-        </div>
 
 
+          <!-- ============================================== -->
 
-        <!-- ============================================== -->
+          <!-- CỘT PHẢI: SẢN PHẨM GIỎ HÀNG & VOUCHER & TỔNG KẾT TÀI CHÍNH -->
 
-        <!-- CỘT PHẢI: SẢN PHẨM GIỎ HÀNG & VOUCHER & TỔNG KẾT TÀI CHÍNH -->
+          <!-- ============================================== -->
 
-        <!-- ============================================== -->
+          <div class="right-summary-column">
 
-        <div class="right-summary-column">
+            <!-- 1. Danh sách sản phẩm trong giỏ -->
 
-          <!-- 1. Danh sách sản phẩm trong giỏ -->
+            <div class="summary-section-box">
 
-          <div class="summary-section-box">
+              <div class="cart-items-header-bar">
 
-            <div class="cart-items-header-bar">
-
-              <span class="checkout-items-title">Sản phẩm thanh toán ({{ activeCheckoutItems.length }})</span><div style="display:none">
+                <span class="checkout-items-title">Sản phẩm thanh toán ({{ activeCheckoutItems.length }})</span><div style="display:none">
 
                 <input
 
-                  type="checkbox"
+                    type="checkbox"
 
-                  :checked="isAllSelected"
+                    :checked="isAllSelected"
 
-                  @change="toggleSelectAll"
+                    @change="toggleSelectAll"
 
                 />
 
@@ -4127,85 +4394,85 @@ const formatDate = (dateStr) => {
 
               </div>
 
-              <button type="button" class="btn-edit-cart-link" @click="backToCartStep" title="Quay lại giỏ hàng để chọn lại hoặc thay đổi">
+                <button type="button" class="btn-edit-cart-link" @click="backToCartStep" title="Quay lại giỏ hàng để chọn lại hoặc thay đổi">
 
-                ✏️ Thay đổi sản phẩm
+                  ✏️ Thay đổi sản phẩm
 
-              </button>
+                </button>
 
-            </div>
-
-
-
-            <div v-if="activeCheckoutItems.length > 0" class="cart-items-list-scroll">
-
-              <div
-
-                v-for="item in activeCheckoutItems"
-
-                :key="item.variantId"
-
-                class="cart-item-row"
-
-              >
-
-                <!-- Checkbox chọn item -->
-
-                <div class="item-checkbox" style="display:none">
-
-                  <input
-
-                    type="checkbox"
-
-                    :value="item.variantId"
-
-                    v-model="selectedItemIds"
-
-                  />
-
-                </div>
+              </div>
 
 
 
-                <!-- Ảnh sản phẩm -->
+              <div v-if="activeCheckoutItems.length > 0" class="cart-items-list-scroll">
 
-                <div class="item-thumb-box">
+                <div
 
-                  <img :src="resolveProductImg(item)" :alt="item.productName" @error="onImgError" />
+                    v-for="item in activeCheckoutItems"
 
-                </div>
+                    :key="item.variantId"
 
+                    class="cart-item-row"
 
+                >
 
-                <!-- Thông tin & Stepper -->
+                  <!-- Checkbox chọn item -->
 
-                <div class="item-details-col">
+                  <div class="item-checkbox" style="display:none">
 
-                  <h4 class="item-product-name">{{ item.productName }}</h4>
+                    <input
 
-                  <div class="item-variant-pill">
+                        type="checkbox"
 
-                    {{ item.color }} / Size {{ item.size }}
+                        :value="item.variantId"
+
+                        v-model="selectedItemIds"
+
+                    />
 
                   </div>
 
 
 
-                  <div class="item-qty-price-row">
+                  <!-- Ảnh sản phẩm -->
 
-                    <!-- Nút số lượng -->
+                  <div class="item-thumb-box">
 
-                    <span class="checkout-static-qty">Số lượng: <strong>{{ item.quantity }}</strong></span><div class="qty-stepper-box" style="display:none">
+                    <img :src="resolveProductImg(item)" :alt="item.productName" @error="onImgError" />
+
+                  </div>
+
+
+
+                  <!-- Thông tin & Stepper -->
+
+                  <div class="item-details-col">
+
+                    <h4 class="item-product-name">{{ item.productName }}</h4>
+
+                    <div class="item-variant-pill">
+
+                      {{ item.color }} / Size {{ item.size }}
+
+                    </div>
+
+
+
+                    <div class="item-qty-price-row">
+
+                      <!-- Nút số lượng -->
+
+                      <span class="checkout-static-qty">Số lượng: <strong>{{ item.quantity }}</strong></span><div class="qty-stepper-box" style="display:none">
 
                       <button
 
-                        type="button"
+                          type="button"
 
-                        class="btn-step"
+                          class="btn-step"
 
-                        @click="handleQtyChange(item.variantId, -1, item.quantity, item.maxStock)"
+                          @click="handleQtyChange(item.variantId, -1, item.quantity, item.maxStock)"
 
-                        :disabled="item.quantity <= 1"
+                          :disabled="item.quantity <= 1"
 
                       >
 
@@ -4217,13 +4484,13 @@ const formatDate = (dateStr) => {
 
                       <button
 
-                        type="button"
+                          type="button"
 
-                        class="btn-step"
+                          class="btn-step"
 
-                        @click="handleQtyChange(item.variantId, 1, item.quantity, item.maxStock)"
+                          @click="handleQtyChange(item.variantId, 1, item.quantity, item.maxStock)"
 
-                        :disabled="item.maxStock != null && item.quantity >= item.maxStock"
+                          :disabled="item.maxStock != null && item.quantity >= item.maxStock"
 
                       >
 
@@ -4235,153 +4502,160 @@ const formatDate = (dateStr) => {
 
 
 
-                    <!-- Giá tiền -->
+                      <!-- Giá tiền -->
 
-                    <div class="item-price-val">
+                      <div class="item-price-val">
 
-                      <strong class="price-current">
+                        <strong class="price-current">
 
-                        {{ formatCurrency((item.discountPrice > 0 ? item.discountPrice : item.price) * item.quantity) }}
+                          {{ formatCurrency((item.discountPrice > 0 ? item.discountPrice : item.price) * item.quantity) }}
 
-                      </strong>
+                        </strong>
+
+                        <span
+                            v-if="item.discountPrice > 0 && item.price > item.discountPrice"
+                            class="price-original-checkout"
+                        >
+                          {{ formatCurrency(item.price * item.quantity) }}
+                        </span>
+
+                      </div>
 
                     </div>
 
                   </div>
 
+
+
+                  <!-- Nút xóa 1 dòng -->
+
+                  <button
+
+                      type="button"
+
+                      class="btn-del-single" style="display:none !important;"
+
+                      @click="handleRemove(item.variantId, item.productName)"
+
+                      title="Xóa sản phẩm này"
+
+                  >
+
+                    ✕
+
+                  </button>
+
                 </div>
 
+              </div>
 
 
-                <!-- Nút xóa 1 dòng -->
+
+              <!-- Khối trạng thái khi giỏ hàng trống (Match style Coolmate) -->
+
+              <div v-else class="cart-empty-inline-box">
+
+                <div class="cei-icon">🛒</div>
+
+                <h4 class="cei-title">Chưa có sản phẩm nào để thanh toán</h4>
+
+                <p class="cei-sub">Chưa có sản phẩm nào được chọn để thanh toán.</p>
+
+                <div class="cei-buttons">
+
+                  <router-link to="/cua-hang" class="btn-cei-shop">
+
+                    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#d2a764" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" class="btn-shop-svg-icon">
+
+                      <path d="M6 2L3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z"></path>
+
+                      <line x1="3" y1="6" x2="21" y2="6"></line>
+
+                      <path d="M16 10a4 4 0 0 1-8 0"></path>
+
+                    </svg>
+
+                    <span>Khám Phá Sản Phẩm Ngay</span>
+
+                    <span class="btn-cei-arrow">&rarr;</span>
+
+                  </router-link>
+
+
+
+                </div>
+
+              </div>
+
+            </div>
+
+
+
+            <!-- 2. Khối Mã giảm giá (Chỉ fill mã công khai) -->
+
+            <div class="summary-section-box mt-3">
+
+              <h4 class="box-mini-title">Mã giảm giá</h4>
+
+
+
+              <!-- Ô nhập voucher thủ công -->
+
+              <div class="voucher-input-action-row">
+
+                <input
+
+                    type="text"
+
+                    v-model="voucherInput"
+
+                    placeholder="Nhập mã giảm giá..."
+
+                    class="form-input-text voucher-text-input"
+
+                    @keyup.enter="handleApplyVoucher()"
+
+                />
 
                 <button
 
-                  type="button"
+                    type="button"
 
-                  class="btn-del-single" style="display:none !important;"
+                    class="btn-apply-voucher"
 
-                  @click="handleRemove(item.variantId, item.productName)"
+                    @click="handleApplyVoucher()"
 
-                  title="Xóa sản phẩm này"
+                    :disabled="!voucherInput.trim()"
 
                 >
 
-                  ✕
+                  Áp dụng
 
                 </button>
 
               </div>
 
-            </div>
 
 
+              <!-- GỢI Ý MÃ GIẢM GIÁ (Chỉ hiển thị khi có mã công khai từ Admin DB) -->
 
-            <!-- Khối trạng thái khi giỏ hàng trống (Match style Coolmate) -->
+              <div v-if="false" class="suggested-vouchers-row">
 
-            <div v-else class="cart-empty-inline-box">
+                <span class="sv-label">Gợi ý mã:</span>
 
-              <div class="cei-icon">🛒</div>
+                <div class="sv-tags-wrap">
 
-              <h4 class="cei-title">Chưa có sản phẩm nào để thanh toán</h4>
+                  <button
 
-              <p class="cei-sub">Chưa có sản phẩm nào được chọn để thanh toán.</p>
+                      v-for="code in suggestedCodes"
 
-              <div class="cei-buttons">
+                      :key="code"
 
-                <router-link to="/cua-hang" class="btn-cei-shop">
+                      type="button"
 
-                  <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#d2a764" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" class="btn-shop-svg-icon">
+                      class="btn-suggest-code-tag"
 
-                    <path d="M6 2L3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z"></path>
-
-                    <line x1="3" y1="6" x2="21" y2="6"></line>
-
-                    <path d="M16 10a4 4 0 0 1-8 0"></path>
-
-                  </svg>
-
-                  <span>Khám Phá Sản Phẩm Ngay</span>
-
-                  <span class="btn-cei-arrow">&rarr;</span>
-
-                </router-link>
-
-                
-
-              </div>
-
-            </div>
-
-          </div>
-
-
-
-          <!-- 2. Khối Mã giảm giá (Chỉ fill mã công khai) -->
-
-          <div class="summary-section-box mt-3">
-
-            <h4 class="box-mini-title">Mã giảm giá</h4>
-
-
-
-            <!-- Ô nhập voucher thủ công -->
-
-            <div class="voucher-input-action-row">
-
-              <input
-
-                type="text"
-
-                v-model="voucherInput"
-
-                placeholder="Nhập mã giảm giá..."
-
-                class="form-input-text voucher-text-input"
-
-                @keyup.enter="handleApplyVoucher()"
-
-              />
-
-              <button
-
-                type="button"
-
-                class="btn-apply-voucher"
-
-                @click="handleApplyVoucher()"
-
-                :disabled="!voucherInput.trim()"
-
-              >
-
-                Áp dụng
-
-              </button>
-
-            </div>
-
-
-
-            <!-- GỢI Ý MÃ GIẢM GIÁ (Chỉ hiển thị khi có mã công khai từ Admin DB) -->
-
-            <div v-if="false" class="suggested-vouchers-row">
-
-              <span class="sv-label">Gợi ý mã:</span>
-
-              <div class="sv-tags-wrap">
-
-                <button
-
-                  v-for="code in suggestedCodes"
-
-                  :key="code"
-
-                  type="button"
-
-                  class="btn-suggest-code-tag"
-
-                  :class="{
+                      :class="{
 
                     active: appliedVoucher?.code === code,
 
@@ -4389,240 +4663,214 @@ const formatDate = (dateStr) => {
 
                   }"
 
-                  @click="applySuggestedCode(code)"
+                      @click="applySuggestedCode(code)"
 
-                >
+                  >
 
-                  {{ code }}
+                    {{ code }}
 
-                </button>
+                  </button>
 
-              </div>
-
-            </div>
-
-
-
-            <!-- Badge khi đã áp dụng thành công -->
-            <div v-if="appliedVoucher" class="applied-voucher-chip">
-              <div class="av-left">
-                <span class="av-ico">🎟️</span>
-                <div>
-                  <div class="av-code-badge-row">
-                    <strong class="av-code-text">Mã: {{ appliedVoucher.code }}</strong>
-                    <span v-if="getVoucherRankInfo(appliedVoucher.id)" class="av-best-badge">Tốt nhất</span>
-                  </div>
-                  <span class="av-disc">Đã giảm -{{ formatCurrency(appliedVoucher.discount) }}</span>
                 </div>
+
               </div>
-              <button type="button" class="btn-remove-v" @click="handleRemoveVoucher" title="Bỏ áp dụng mã">
-                ✕
-              </button>
-            </div>
 
-            <!-- Bộ lọc phân loại phiếu: Tất cả | Dành riêng cho bạn | Toàn sàn -->
-            <div v-if="hasPersonalVouchers && eligibleVouchersSorted.length > 0" class="voucher-filter-tabs">
-              <button
-                type="button"
-                class="btn-v-tab"
-                :class="{ active: voucherTab === 'ALL' }"
-                @click="voucherTab = 'ALL'"
-              >
-                Tất cả ({{ eligibleVouchersSorted.length }})
-              </button>
-              <button
-                v-if="personalVouchersCount > 0"
-                type="button"
-                class="btn-v-tab btn-v-tab-personal"
-                :class="{ active: voucherTab === 'PERSONAL' }"
-                @click="voucherTab = 'PERSONAL'"
-              >
-                Dành riêng cho bạn ({{ personalVouchersCount }})
-              </button>
-              <button
-                type="button"
-                class="btn-v-tab"
-                :class="{ active: voucherTab === 'PUBLIC' }"
-                @click="voucherTab = 'PUBLIC'"
-              >
-                Toàn sàn ({{ publicVouchersCount }})
-              </button>
-            </div>
 
-            <!-- Danh sách thẻ voucher ĐỦ ĐIỀU KIỆN (nhỏ gọn, thanh thoát) -->
-            <div v-if="sortedAvailableVouchers.length > 0" class="public-coupons-carousel">
-              <div
-                v-for="v in sortedAvailableVouchers"
-                :key="v.id"
-                class="coupon-card-ticket"
-                :class="{ active: appliedVoucher?.id === v.id }"
-                @click="applyCouponDirectly(v)"
-              >
-                <div class="ticket-left">
-                  <div class="ticket-header-line">
-                    <span class="ticket-code">{{ v.maPhieuGiamGia }}</span>
-                    <span v-if="getVoucherRankInfo(v.id)" class="av-best-badge">Tốt nhất</span>
-                    <span v-if="isVoucherPersonal(v)" class="v-personal-tag">Dành riêng</span>
-                  </div>
 
-                  <div class="ticket-name">
-                    {{ Number(v.loaiPhieuGiamGia) === 1 ? `Giảm ${v.giaTriGiamGia}%` : `Giảm ${formatCurrency(v.giaTriGiamGia)}` }}
-                    <span v-if="v.hoaDonToiThieu && Number(v.hoaDonToiThieu) > 0">
-                      • Đơn từ {{ formatCurrency(v.hoaDonToiThieu) }}
+              <!-- Badge khi đã áp dụng thành công -->
+              <div v-if="appliedVoucher" class="applied-voucher-chip">
+                <div class="av-left">
+                  <span class="av-ico">🎟️</span>
+                  <div>
+                    <div class="av-code-badge-row">
+                      <strong class="av-code-text">Mã: {{ appliedVoucher.code }}</strong>
+                      <span v-if="getVoucherRankInfo(appliedVoucher.id)" class="av-best-badge">Tốt nhất</span>
+                    </div>
+                    <span class="av-disc">
+                      Đã giảm -{{ formatCurrency(appliedVoucher.discount) }}
+                      <template v-if="appliedVoucher.raw && (Number(appliedVoucher.raw.loaiPhieuGiamGia) === 1 || String(appliedVoucher.raw.loaiPhieuGiamGia) === '%' || String(appliedVoucher.raw.loaiPhieuGiamGia) === 'PHAN_TRAM') && Number(appliedVoucher.raw.giamToiDa || 0) > 0">
+                        • Giảm tối đa {{ formatCurrency(appliedVoucher.raw.giamToiDa) }}
+                      </template>
                     </span>
                   </div>
+                </div>
+                <button type="button" class="btn-remove-v" @click="handleRemoveVoucher" title="Bỏ áp dụng mã">
+                  ✕
+                </button>
+              </div>
 
-                  <div class="ticket-hsd" v-if="v.ngayKetThuc">
-                    HSD: {{ formatDate(v.ngayKetThuc) }}
+              <!-- Bộ lọc phân loại phiếu: Tất cả | Dành riêng cho bạn | Toàn sàn -->
+              <div v-if="hasPersonalVouchers && eligibleVouchersSorted.length > 0" class="voucher-filter-tabs">
+                <button
+                    type="button"
+                    class="btn-v-tab"
+                    :class="{ active: voucherTab === 'ALL' }"
+                    @click="voucherTab = 'ALL'"
+                >
+                  Tất cả ({{ eligibleVouchersSorted.length }})
+                </button>
+                <button
+                    v-if="personalVouchersCount > 0"
+                    type="button"
+                    class="btn-v-tab btn-v-tab-personal"
+                    :class="{ active: voucherTab === 'PERSONAL' }"
+                    @click="voucherTab = 'PERSONAL'"
+                >
+                  Dành riêng cho bạn ({{ personalVouchersCount }})
+                </button>
+                <button
+                    type="button"
+                    class="btn-v-tab"
+                    :class="{ active: voucherTab === 'PUBLIC' }"
+                    @click="voucherTab = 'PUBLIC'"
+                >
+                  Toàn sàn ({{ publicVouchersCount }})
+                </button>
+              </div>
+
+              <!-- Danh sách thẻ voucher ĐỦ ĐIỀU KIỆN (nhỏ gọn, thanh thoát) -->
+              <div v-if="sortedAvailableVouchers.length > 0" class="public-coupons-carousel">
+                <div
+                    v-for="v in sortedAvailableVouchers"
+                    :key="v.id"
+                    class="coupon-card-ticket"
+                    :class="{ active: appliedVoucher?.id === v.id }"
+                    @click="applyCouponDirectly(v)"
+                >
+                  <div class="ticket-left">
+                    <div class="ticket-header-line">
+                      <span class="ticket-code">{{ v.maPhieuGiamGia }}</span>
+                      <span v-if="getVoucherRankInfo(v.id)" class="av-best-badge">Tốt nhất</span>
+                      <span v-if="isVoucherPersonal(v)" class="v-personal-tag">Dành riêng</span>
+                    </div>
+
+                    <div class="ticket-name">
+                      {{ (Number(v.loaiPhieuGiamGia) === 1 || String(v.loaiPhieuGiamGia) === '%' || String(v.loaiPhieuGiamGia) === 'PHAN_TRAM') ? `Giảm ${v.giaTriGiamGia}%` : `Giảm ${formatCurrency(v.giaTriGiamGia)}` }}
+                      <span v-if="(Number(v.loaiPhieuGiamGia) === 1 || String(v.loaiPhieuGiamGia) === '%' || String(v.loaiPhieuGiamGia) === 'PHAN_TRAM') && v.giamToiDa && Number(v.giamToiDa) > 0">
+                        • Giảm tối đa {{ formatCurrency(v.giamToiDa) }}
+                      </span>
+                      <span v-if="v.hoaDonToiThieu && Number(v.hoaDonToiThieu) > 0">
+                        • Đơn từ {{ formatCurrency(v.hoaDonToiThieu) }}
+                      </span>
+                    </div>
+
+                    <div class="ticket-hsd" v-if="v.ngayKetThuc">
+                      HSD: {{ formatDate(v.ngayKetThuc) }}
+                    </div>
+                  </div>
+
+                  <div class="ticket-right">
+                    <button type="button" class="btn-ticket-use" :class="{ applied: appliedVoucher?.id === v.id }">
+                      {{ appliedVoucher?.id === v.id ? '✓ Đang dùng' : 'Áp dụng' }}
+                    </button>
                   </div>
                 </div>
+              </div>
 
-                <div class="ticket-right">
-                  <button type="button" class="btn-ticket-use" :class="{ applied: appliedVoucher?.id === v.id }">
-                    {{ appliedVoucher?.id === v.id ? '✓ Đang dùng' : 'Áp dụng' }}
-                  </button>
+              <!-- Khi chưa chọn sản phẩm trong giỏ -->
+              <div v-else-if="selectedSubtotal <= 0" class="voucher-empty-notice">
+                <span class="v-empty-icon">🛒</span>
+                <p>Tích chọn sản phẩm để hệ thống tự động tìm và áp dụng mã giảm giá tốt nhất cho bạn.</p>
+              </div>
+
+              <!-- Khi không có mã nào đủ điều kiện -->
+              <div v-else class="voucher-empty-notice">
+                <span class="v-empty-icon">🏷️</span>
+                <p>Chưa có mã giảm giá đủ điều kiện cho đơn hàng <strong>{{ formatCurrency(selectedSubtotal) }}</strong>.</p>
+                <span class="v-empty-hint">💡 Mua thêm sản phẩm để đủ điều kiện áp dụng các ưu đãi giảm giá!</span>
+              </div>
+
+            </div>
+
+            <!-- 4. Tóm tắt đơn hàng & Nút Mua ngay (Ảnh 4 & Ảnh 5) -->
+
+            <div class="summary-section-box mt-3 final-totals-box">
+
+              <h4 class="box-mini-title">Tóm tắt đơn hàng</h4>
+
+
+
+              <div class="totals-lines">
+
+                <div class="t-line">
+                  <span>Tổng tiền hàng ({{ activeCheckoutItems.reduce((acc, it) => acc + (it.quantity || 1), 0) }} sản phẩm)</span>
+                  <strong>{{ formatCurrency(selectedSubtotal) }}</strong>
                 </div>
-              </div>
-            </div>
 
-            <!-- Khi chưa chọn sản phẩm trong giỏ -->
-            <div v-else-if="selectedSubtotal <= 0" class="voucher-empty-notice">
-              <span class="v-empty-icon">🛒</span>
-              <p>Tích chọn sản phẩm để hệ thống tự động tìm và áp dụng mã giảm giá tốt nhất cho bạn.</p>
-            </div>
+                <div v-if="voucherDiscount > 0" class="t-line discount-highlight">
+                  <span>
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#ef4444" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="voucher-tag-svg" style="margin-right: 4px; vertical-align: middle;">
+                      <path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"></path>
+                      <line x1="7" y1="7" x2="7.01" y2="7"></line>
+                    </svg>
+                    Giảm giá [{{ appliedVoucher?.code }}]:
+                  </span>
+                  <strong class="text-discount">-{{ formatCurrency(voucherDiscount) }}</strong>
+                </div>
 
-            <!-- Khi không có mã nào đủ điều kiện -->
-            <div v-else class="voucher-empty-notice">
-              <span class="v-empty-icon">🏷️</span>
-              <p>Chưa có mã giảm giá đủ điều kiện cho đơn hàng <strong>{{ formatCurrency(selectedSubtotal) }}</strong>.</p>
-              <span class="v-empty-hint">💡 Mua thêm sản phẩm để đủ điều kiện áp dụng các ưu đãi giảm giá!</span>
-            </div>
+                <div class="t-line ghn-ship-line">
+                  <span class="ghn-ship-label">
+                    Phí vận chuyển
+                    <img src="/img/ghn-brand-logo.png" alt="GHN" class="ghn-inline-brand-logo" />
+                  </span>
+                  <span class="ship-cost">
+                    <template v-if="!hasEnteredAddress">
+                      <span class="text-muted" style="font-size: 13px; font-weight: 500; font-style: italic;">Chưa chọn địa chỉ</span>
+                    </template>
+                    <template v-else-if="shippingFee === 0">
+                      MIỄN PHÍ
+                    </template>
+                    <template v-else>
+                      {{ formatCurrency(shippingFee) }}
+                    </template>
+                  </span>
+                </div>
 
-          </div>
-
-          <!-- 4. Tóm tắt đơn hàng & Nút Mua ngay (Ảnh 4 & Ảnh 5) -->
-
-          <div class="summary-section-box mt-3 final-totals-box">
-
-            <h4 class="box-mini-title">Tóm tắt đơn hàng</h4>
 
 
+                <div class="t-line grand-total-line">
 
-            <div class="totals-lines">
+                  <span class="grand-label">TỔNG CỘNG:</span>
 
-              <div class="t-line">
+                  <strong class="grand-value text-gold">{{ formatCurrency(finalTotal) }}</strong>
 
-                <span>Tổng tiền hàng ({{ activeCheckoutItems.length }} sản phẩm)</span>
-
-                <strong>{{ formatCurrency(originalSubtotal) }}</strong>
-
-              </div>
-
-              <div v-if="campaignDiscount > 0" class="t-line discount-highlight">
-
-                <span>
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-right: 4px; vertical-align: middle;">
-                    <path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"></path>
-                    <line x1="7" y1="7" x2="7.01" y2="7"></line>
-                  </svg>
-                  Giảm giá theo đợt:
-                </span>
-
-                <strong class="text-green">-{{ formatCurrency(campaignDiscount) }}</strong>
+                </div>
 
               </div>
 
 
 
-              <div class="t-line ghn-ship-line">
+              <!-- Nút hành động chính ĐẶT HÀNG chuẩn màu thương hiệu (Ảnh 1 & Ảnh 4) -->
 
-                <span class="ghn-ship-label">
+              <button
 
-                  Phí vận chuyển
+                  type="button"
 
-                  <img src="/img/ghn-brand-logo.png" alt="GHN" class="ghn-inline-brand-logo" />
+                  class="btn-place-order-main btn-gold-buy-now"
 
-                </span>
+                  :disabled="submitting || activeCheckoutItems.length === 0"
 
-                <span class="ship-cost">
+                  @click="handlePlaceOrder"
 
-                  <template v-if="!hasEnteredAddress">
+              >
 
-                    <span class="text-muted" style="font-size: 13px; font-weight: 500; font-style: italic;">Chưa chọn địa chỉ</span>
+                <span v-if="submitting">Đang xử lý đơn hàng...</span>
 
-                  </template>
+                <span v-else>Đặt hàng</span>
 
-                  <template v-else-if="shippingFee === 0">
-
-                    MIỄN PHÍ
-
-                  </template>
-
-                  <template v-else>
-
-                    {{ formatCurrency(shippingFee) }}
-
-                  </template>
-
-                </span>
-
-              </div>
+              </button>
 
 
 
-              <div v-if="voucherDiscount > 0" class="t-line discount-highlight">
 
-                <span>Giảm giá [{{ appliedVoucher?.code }}]:</span>
-
-                <strong class="text-green">-{{ formatCurrency(voucherDiscount) }}</strong>
-
-              </div>
-
-
-
-              <div class="t-line grand-total-line">
-
-                <span class="grand-label">TỔNG CỘNG:</span>
-
-                <strong class="grand-value text-gold">{{ formatCurrency(finalTotal) }}</strong>
-
-              </div>
 
             </div>
-
-
-
-            <!-- Nút hành động chính ĐẶT HÀNG chuẩn màu thương hiệu (Ảnh 1 & Ảnh 4) -->
-
-            <button
-
-              type="button"
-
-              class="btn-place-order-main btn-gold-buy-now"
-
-              :disabled="submitting || activeCheckoutItems.length === 0"
-
-              @click="handlePlaceOrder"
-
-            >
-
-              <span v-if="submitting">Đang xử lý đơn hàng...</span>
-
-              <span v-else>Đặt hàng</span>
-
-            </button>
-
-
-
-            
 
           </div>
 
         </div>
 
       </div>
-
-    </div>
 
 
 
@@ -4634,13 +4882,64 @@ const formatDate = (dateStr) => {
 
     <ModalDangNhap
 
-      v-model="showLoginModal"
+        v-model="showLoginModal"
 
-      :initial-view="authInitialView"
+        :initial-view="authInitialView"
 
-      @login-success="handleLoginSuccess"
+        @login-success="handleLoginSuccess"
 
     />
+
+    <!-- Voucher chỉ được đối chiếu tại thời điểm khách bấm đặt hàng -->
+    <Teleport to="body">
+      <div v-if="showCartVoucherWarning && cartVoucherWarning" class="client-confirm-order-backdrop" @click.self="cancelCartVoucherWarning">
+        <div class="cart-voucher-warning-card animate-pop">
+          <div class="cart-voucher-warning-head">
+            <div>
+              <h3>⚠ Cảnh báo: Phiếu giảm giá đã thay đổi</h3>
+              <p>{{ cartVoucherWarning.reason }}</p>
+            </div>
+            <button class="confirm-close-btn" @click="cancelCartVoucherWarning">&times;</button>
+          </div>
+          <div class="cart-voucher-warning-body">
+            <div class="cart-voucher-notice">
+              Đơn hàng chưa được đặt. Nhấn Hủy để quay lại danh sách phiếu tốt nhất, hoặc áp dụng phiếu mới để tiếp tục.
+            </div>
+            <div class="cart-voucher-compare">
+              <div class="cart-voucher-box old">
+                <span>Phiếu trước đó</span>
+                <template v-if="cartVoucherWarning.oldVoucher">
+                  <strong>{{ cartVoucherWarning.oldVoucher.maPhieuGiamGia || appliedVoucher?.code }}</strong>
+                  <small>{{ formatVoucherDiscountLabel(cartVoucherWarning.oldVoucher) }}</small>
+                  <b>-{{ formatCurrency(cartVoucherWarning.oldDiscount) }}</b>
+                </template>
+                <em v-else>Chưa áp dụng phiếu</em>
+              </div>
+              <div class="cart-voucher-arrow">→</div>
+              <div class="cart-voucher-box fresh">
+                <span>Phiếu mới</span>
+                <template v-if="cartVoucherWarning.newVoucher">
+                  <strong>{{ cartVoucherWarning.newVoucher.maPhieuGiamGia }}</strong>
+                  <small>{{ formatVoucherDiscountLabel(cartVoucherWarning.newVoucher) }}</small>
+                  <b>-{{ formatCurrency(cartVoucherWarning.newDiscount) }}</b>
+                </template>
+                <strong v-else class="no-voucher">Không còn phiếu hợp lệ</strong>
+              </div>
+            </div>
+            <div class="cart-voucher-diff">
+              <span>Chênh lệch</span>
+              <strong>{{ cartVoucherWarning.newDiscount - cartVoucherWarning.oldDiscount >= 0 ? '+' : '' }}{{ formatCurrency(cartVoucherWarning.newDiscount - cartVoucherWarning.oldDiscount) }}</strong>
+            </div>
+          </div>
+          <div class="cart-voucher-warning-actions">
+            <button type="button" class="btn-warning-stay" @click="cancelCartVoucherWarning">Hủy</button>
+            <button type="button" class="btn-warning-apply" @click="applyCartVoucherWarning">
+              {{ cartVoucherWarning.newVoucher ? 'Áp dụng thay đổi' : 'Gỡ phiếu không hợp lệ' }}
+            </button>
+          </div>
+        </div>
+      </div>
+    </Teleport>
 
 
 
@@ -4716,7 +5015,7 @@ const formatDate = (dateStr) => {
 
                   <strong class="c-val text-primary-gold">
 
-                    {{ paymentMethod === 'VNPAY' ? 'Chuyển khoản (VNPay)' : (paymentMethod === 'VIETQR' ? 'Chuyển khoản VietQR (Napas 247)' : 'Tiền mặt khi nhận hàng (COD)') }}
+                    {{ paymentMethod === 'MOMO' ? 'Ví MoMo - Chế độ thử nghiệm' : (paymentMethod === 'VNPAY' ? 'Chuyển khoản (VNPay)' : (paymentMethod === 'VIETQR' ? 'Chuyển khoản VietQR (Napas 247)' : 'Tiền mặt khi nhận hàng (COD)')) }}
 
                   </strong>
 
@@ -4752,46 +5051,46 @@ const formatDate = (dateStr) => {
 
                 <thead>
 
-                  <tr>
+                <tr>
 
-                    <th class="col-prod text-left">Sản phẩm</th>
+                  <th class="col-prod text-left">Sản phẩm</th>
 
-                    <th class="col-qty text-center">Số lượng</th>
+                  <th class="col-qty text-center">Số lượng</th>
 
-                    <th class="col-price text-right">Đơn giá</th>
+                  <th class="col-price text-right">Đơn giá</th>
 
-                    <th class="col-total text-right">Thành tiền</th>
+                  <th class="col-total text-right">Thành tiền</th>
 
-                  </tr>
+                </tr>
 
                 </thead>
 
                 <tbody>
 
-                  <tr v-for="item in activeCheckoutItems" :key="item.variantId">
+                <tr v-for="item in activeCheckoutItems" :key="item.variantId">
 
-                    <td class="col-prod">
+                  <td class="col-prod">
 
-                      <div class="confirm-prod-cell">
+                    <div class="confirm-prod-cell">
 
-                        <div class="prod-thumb-container">
+                      <div class="prod-thumb-container">
 
-                          <img :src="resolveProductImg(item)" :alt="item.productName" class="confirm-prod-thumb" @error="onImgError" />
+                        <img :src="resolveProductImg(item)" :alt="item.productName" class="confirm-prod-thumb" @error="onImgError" />
+
+                      </div>
+
+                      <div class="confirm-prod-info">
+
+                        <div class="confirm-prod-title">{{ item.productName }}</div>
+
+                        <div class="confirm-prod-sub" v-if="(item.color || item.colorName) || (item.size || item.sizeName)">
+
+                          {{ item.color || item.colorName }} / Size {{ item.size || item.sizeName }}
 
                         </div>
 
-                        <div class="confirm-prod-info">
-
-                          <div class="confirm-prod-title">{{ item.productName }}</div>
-
-                          <div class="confirm-prod-sub" v-if="(item.color || item.colorName) || (item.size || item.sizeName)">
-
-                            {{ item.color || item.colorName }} / Size {{ item.size || item.sizeName }}
-
-                          </div>
-
-                          <!-- Hiển thị đợt giảm giá & tag % -->
-                          <div class="confirm-prod-tags" v-if="item.tenDotGiamGia || item.campaignName || (item.discountPrice > 0 && item.price > item.discountPrice)">
+                        <!-- Hiển thị đợt giảm giá & tag % -->
+                        <div class="confirm-prod-tags" v-if="item.tenDotGiamGia || item.campaignName || (item.discountPrice > 0 && item.price > item.discountPrice)">
                             <span v-if="item.tenDotGiamGia || item.campaignName" class="badge-campaign-chip">
                               <svg class="campaign-tag-svg" viewBox="0 0 24 24" width="10" height="10" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
                                 <path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"></path>
@@ -4799,35 +5098,35 @@ const formatDate = (dateStr) => {
                               </svg>
                               {{ item.tenDotGiamGia || item.campaignName }}
                             </span>
-                            <span class="discount-percent-badge" v-if="item.discountPrice > 0 && item.price > item.discountPrice">
+                          <span class="discount-percent-badge" v-if="item.discountPrice > 0 && item.price > item.discountPrice">
                               -{{ item.phanTramGiam || Math.round((item.price - item.discountPrice) / item.price * 100) }}%
                             </span>
-                          </div>
-
                         </div>
 
                       </div>
 
-                    </td>
+                    </div>
 
-                    <td class="col-qty text-center font-bold">{{ item.quantity }}</td>
+                  </td>
 
-                    <td class="col-price text-right">
+                  <td class="col-qty text-center font-bold">{{ item.quantity }}</td>
 
-                      <div class="confirm-price-main">{{ formatCurrency(item.discountPrice > 0 ? item.discountPrice : item.price) }}</div>
-                      <div v-if="item.discountPrice > 0 && item.price > item.discountPrice" class="confirm-price-old">
-                        {{ formatCurrency(item.price) }}
-                      </div>
+                  <td class="col-price text-right">
 
-                    </td>
+                    <div class="confirm-price-main">{{ formatCurrency(item.discountPrice > 0 ? item.discountPrice : item.price) }}</div>
+                    <div v-if="item.discountPrice > 0 && item.price > item.discountPrice" class="confirm-price-old">
+                      {{ formatCurrency(item.price) }}
+                    </div>
 
-                    <td class="col-total text-right font-bold">
+                  </td>
 
-                      {{ formatCurrency((item.discountPrice > 0 ? item.discountPrice : item.price) * item.quantity) }}
+                  <td class="col-total text-right font-bold">
 
-                    </td>
+                    {{ formatCurrency((item.discountPrice > 0 ? item.discountPrice : item.price) * item.quantity) }}
 
-                  </tr>
+                  </td>
+
+                </tr>
 
                 </tbody>
 
@@ -4843,33 +5142,21 @@ const formatDate = (dateStr) => {
 
               <div class="cost-row">
 
-                <span>Tạm tính ({{ activeCheckoutItems.reduce((acc, it) => acc + it.quantity, 0) }} sản phẩm):</span>
+                <span>Tổng tiền hàng ({{ activeCheckoutItems.reduce((acc, it) => acc + (it.quantity || 1), 0) }} sản phẩm):</span>
 
                 <strong>{{ formatCurrency(selectedSubtotal) }}</strong>
 
-              </div>
-
-              <!-- Giảm giá theo đợt -->
-              <div v-if="checkoutCampaignDiscount > 0" class="cost-row discount-row campaign-row">
-                <span class="inline-flex-label">
-                  <svg class="campaign-tag-svg" viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-                    <path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"></path>
-                    <line x1="7" y1="7" x2="7.01" y2="7"></line>
-                  </svg>
-                  Giảm giá theo đợt:
-                </span>
-                <strong class="text-campaign-discount">- {{ formatCurrency(checkoutCampaignDiscount) }}</strong>
               </div>
 
               <!-- Voucher giảm giá -->
               <div v-if="voucherDiscount > 0" class="cost-row discount-row voucher-row">
 
                 <span class="inline-flex-label">
-                  <svg class="voucher-tag-svg" viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                  <svg class="voucher-tag-svg" viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="#ef4444" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
                     <path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"></path>
                     <line x1="7" y1="7" x2="7.01" y2="7"></line>
                   </svg>
-                  Voucher [{{ appliedVoucher?.code }}]:
+                  Giảm giá [{{ appliedVoucher?.code }}]:
                 </span>
 
                 <strong class="text-discount">- {{ formatCurrency(voucherDiscount) }}</strong>
@@ -4926,6 +5213,43 @@ const formatDate = (dateStr) => {
 
 
 
+    <!-- MODAL THANH TOÁN MOMO DEMO QUA ĐIỆN THOẠI -->
+    <Teleport to="body">
+      <div v-if="showMomoQrModal" class="client-qr-modal-backdrop">
+        <div class="client-qr-modal momo-client-modal">
+          <header class="client-qr-header">
+            <div><span class="momo-client-badge">momo</span><strong>Thanh toán Ví MoMo</strong></div>
+          </header>
+          <div class="client-qr-content">
+            <div class="client-qr-left">
+              <img :src="momoQrImage" alt="QR thanh toán MoMo demo" />
+              <strong>Quét bằng camera điện thoại</strong>
+              <span>Điện thoại cần kết nối cùng mạng Wi-Fi với máy đang chạy website</span>
+            </div>
+            <div class="client-qr-right">
+              <div class="client-waiting" :class="{ expired: momoRemainingSeconds <= 0 }"><i></i> {{ momoRemainingSeconds > 0 ? 'Hệ thống đang chờ xác nhận trên điện thoại...' : 'Phiên thanh toán đã hết hạn' }}</div>
+              <div class="momo-countdown" :class="{ expired: momoRemainingSeconds <= 0 }">
+                <span>Thời gian chuyển tiền còn lại</span>
+                <strong>{{ momoCountdownText }}</strong>
+              </div>
+              <div class="client-payment-info">
+                <div><span>Mã đơn hàng</span><strong>{{ momoOrderCode }}</strong></div>
+                <div><span>Phương thức</span><strong>Ví MoMo · Demo</strong></div>
+                <div><span>Số tài khoản</span><span class="momo-copy-value"><strong class="momo-account-number">0988888888</strong><button type="button" @click="copyText('0988888888', 'momo-account')">{{ copiedField === 'momo-account' ? '✓ Đã chép' : 'Sao chép' }}</button></span></div>
+                <div><span>Tên chủ tài khoản</span><span class="momo-copy-value"><strong>FF T-SHIRT STORE</strong><button type="button" @click="copyText('FF T-SHIRT STORE', 'momo-owner')">{{ copiedField === 'momo-owner' ? '✓ Đã chép' : 'Sao chép' }}</button></span></div>
+                <div><span>Số tiền</span><strong class="momo-money">{{ formatCurrency(momoAmount) }}</strong></div>
+              </div>
+              <p>Quét mã QR bằng điện thoại và xác nhận thanh toán trên trang được mở.</p>
+              <div class="momo-modal-actions">
+                <button type="button" class="momo-view-order" @click="viewMomoOrder">Xem đơn hàng</button>
+                <button type="button" class="momo-dismiss" @click="dismissMomoQrModal">Đóng</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </Teleport>
+
     <!-- MODAL THANH TOÁN VIETQR NAPAS 247 -->
 
     <Teleport to="body">
@@ -4940,15 +5264,15 @@ const formatDate = (dateStr) => {
 
             <div class="vietqr-header-left">
 
-              <span class="vietqr-logo-badge">VietQR</span>
+              <span class="vietqr-header-title">Thanh toán Chuyển khoản VietQR</span>
 
-              <span class="napas-logo-badge">NAPAS 247</span>
-
-              <span class="vietqr-header-title">Thanh Toán Chuyển Khoản</span>
+              <small>Quét mã bằng ứng dụng ngân hàng hoặc ví điện tử</small>
 
             </div>
 
-            <button class="vietqr-close-x" @click="closeVietQrModal" title="Đóng">&times;</button>
+            <span class="vietqr-order-pill">Mã HĐ: {{ qrOrderCode }}</span>
+
+            <button class="vietqr-close-x" @click="dismissVietQrModal" title="Đóng">&times;</button>
 
           </div>
 
@@ -4966,11 +5290,11 @@ const formatDate = (dateStr) => {
 
                 <img
 
-                  :src="vietQrData?.vietQrUrl || `https://img.vietqr.io/image/MB-0988888888-compact2.png?amount=${qrAmount}&addInfo=${encodeURIComponent(vietQrData?.noiDungChuyenKhoan || ('FFTSHIRT ' + qrOrderCode))}&accountName=FF%20TSHIRT%20VIETNAM`"
+                    :src="vietQrData?.vietQrUrl || `https://img.vietqr.io/image/MB-0988888888-compact2.png?amount=${qrAmount}&addInfo=${encodeURIComponent(vietQrData?.noiDungChuyenKhoan || ('FFTSHIRT ' + qrOrderCode))}&accountName=FF%20TSHIRT%20VIETNAM`"
 
-                  alt="VietQR Napas 247"
+                    alt="VietQR Napas 247"
 
-                  class="vietqr-img-tag"
+                    class="vietqr-img-tag"
 
                 />
 
@@ -4978,13 +5302,9 @@ const formatDate = (dateStr) => {
 
               <div class="vietqr-scan-guide">
 
-                <span class="guide-icon">📷</span>
-
-                <span class="guide-text">
-
-                  Quét mã QR bằng ứng dụng <strong>Ngân hàng</strong> hoặc ví <strong>MoMo, ZaloPay, Viettel Money</strong>
-
-                </span>
+                <strong>FF T-SHIRT STORE</strong>
+                <span>0988888888</span>
+                <b>Số tiền: {{ formatCurrency(qrAmount) }}</b>
 
               </div>
 
@@ -4996,15 +5316,16 @@ const formatDate = (dateStr) => {
 
             <div class="vietqr-right-col">
 
-              <div class="vietqr-status-bar">
+              <div class="vietqr-status-bar" :class="{ expired: vietQrRemainingSeconds <= 0 }">
 
                 <span class="pulse-indicator"></span>
 
-                <span class="status-text">Hệ thống đang chờ giao dịch chuyển khoản...</span>
+                <span class="status-text">
+                  {{ vietQrRemainingSeconds > 0 ? 'Hệ thống đang chờ giao dịch chuyển khoản...' : 'Mã thanh toán đã hết thời gian chờ' }}
+                </span>
+                <strong class="vietqr-countdown">{{ vietQrCountdownText }}</strong>
 
               </div>
-
-
 
               <div class="vietqr-details-table">
 
@@ -5028,11 +5349,11 @@ const formatDate = (dateStr) => {
 
                     <button
 
-                      type="button"
+                        type="button"
 
-                      class="btn-copy-chip"
+                        class="btn-copy-chip"
 
-                      @click="copyText(vietQrData?.soTaiKhoan || '0988888888', 'stk')"
+                        @click="copyText(vietQrData?.soTaiKhoan || '0988888888', 'stk')"
 
                     >
 
@@ -5050,7 +5371,16 @@ const formatDate = (dateStr) => {
 
                   <span class="d-label">Chủ tài khoản:</span>
 
-                  <span class="d-val font-semibold uppercase">{{ vietQrData?.tenChuTaiKhoan || 'FF TSHIRT VIETNAM' }}</span>
+                  <div class="d-val-with-copy">
+                    <span class="d-val font-semibold uppercase">{{ vietQrData?.tenChuTaiKhoan || 'FF TSHIRT VIETNAM' }}</span>
+                    <button
+                        type="button"
+                        class="btn-copy-chip"
+                        @click="copyText(vietQrData?.tenChuTaiKhoan || 'FF TSHIRT VIETNAM', 'vietqr-owner')"
+                    >
+                      {{ copiedField === 'vietqr-owner' ? '✓ Đã chép' : '📋 Sao chép' }}
+                    </button>
+                  </div>
 
                 </div>
 
@@ -5066,11 +5396,11 @@ const formatDate = (dateStr) => {
 
                     <button
 
-                      type="button"
+                        type="button"
 
-                      class="btn-copy-chip"
+                        class="btn-copy-chip"
 
-                      @click="copyText(qrAmount, 'amount')"
+                        @click="copyText(qrAmount, 'amount')"
 
                     >
 
@@ -5094,11 +5424,11 @@ const formatDate = (dateStr) => {
 
                     <button
 
-                      type="button"
+                        type="button"
 
-                      class="btn-copy-chip primary-copy"
+                        class="btn-copy-chip primary-copy"
 
-                      @click="copyText(vietQrData?.noiDungChuyenKhoan || ('FFTSHIRT ' + qrOrderCode), 'content')"
+                        @click="copyText(vietQrData?.noiDungChuyenKhoan || ('FFTSHIRT ' + qrOrderCode), 'content')"
 
                     >
 
@@ -5112,11 +5442,17 @@ const formatDate = (dateStr) => {
 
               </div>
 
+              <div class="vietqr-client-summary">
+                <div><span>Mã hóa đơn:</span><strong>{{ qrOrderCode }}</strong></div>
+                <div><span>Tổng cần thanh toán:</span><strong>{{ formatCurrency(qrAmount) }}</strong></div>
+                <div><span>Tiền chuyển khoản:</span><strong>{{ formatCurrency(qrAmount) }}</strong></div>
+              </div>
+
 
 
               <div class="vietqr-warning-note">
 
-                💡 <em>Vui lòng chuyển <strong>đúng nội dung</strong> để hệ thống tự động xác nhận đơn hàng lập tức.</em>
+                💡 <em>Quét QR và xác nhận trên điện thoại trước khi hết thời gian. Khi nhận được kết quả, màn hình sẽ tự chuyển sang đơn hàng.</em>
 
               </div>
 
@@ -5126,34 +5462,24 @@ const formatDate = (dateStr) => {
 
                 <button
 
-                  type="button"
+                    type="button"
 
-                  class="btn-confirm-transferred"
+                    class="btn-view-order-later"
 
-                  :disabled="vietQrChecking"
-
-                  @click="handleConfirmTransferManual"
+                    @click="viewVietQrOrder"
 
                 >
 
-                  <span v-if="vietQrChecking">⏳ Đang đối soát thanh toán...</span>
-
-                  <span v-else>✓ Tôi đã chuyển khoản xong</span>
+                  Xem đơn hàng
 
                 </button>
 
                 <button
-
-                  type="button"
-
-                  class="btn-view-order-later"
-
-                  @click="closeVietQrModal"
-
+                    type="button"
+                    class="btn-dismiss-vietqr"
+                    @click="dismissVietQrModal"
                 >
-
-                  Đóng & Xem chi tiết đơn hàng &rarr;
-
+                  Đóng
                 </button>
 
               </div>
@@ -5220,7 +5546,7 @@ const formatDate = (dateStr) => {
 
             <p class="vnpay-status-desc">
 
-              Cửa sổ cổng thanh toán VNPAY đã được mở để bạn quét mã QR hoặc chuyển khoản ngân hàng. 
+              Cửa sổ cổng thanh toán VNPAY đã được mở để bạn quét mã QR hoặc chuyển khoản ngân hàng.
 
               <strong>Hệ thống sẽ tự động chuyển sang trang chi tiết đơn hàng ngay khi bạn thanh toán thành công!</strong>
 
@@ -5280,11 +5606,11 @@ const formatDate = (dateStr) => {
 
             <button
 
-              type="button"
+                type="button"
 
-              class="btn-vnpay-reopen"
+                class="btn-vnpay-reopen"
 
-              @click="openVnpayPopup(vnpayPaymentUrl)"
+                @click="openVnpayPopup(vnpayPaymentUrl)"
 
             >
 
@@ -5294,13 +5620,13 @@ const formatDate = (dateStr) => {
 
             <button
 
-              type="button"
+                type="button"
 
-              class="btn-vnpay-check"
+                class="btn-vnpay-check"
 
-              :disabled="vnpayChecking"
+                :disabled="vnpayChecking"
 
-              @click="checkVnpayStatus(true)"
+                @click="checkVnpayStatus(true)"
 
             >
 
@@ -5312,11 +5638,11 @@ const formatDate = (dateStr) => {
 
             <button
 
-              type="button"
+                type="button"
 
-              class="btn-vnpay-skip"
+                class="btn-vnpay-skip"
 
-              @click="skipVnpayWaitingAndNavigate"
+                @click="skipVnpayWaitingAndNavigate"
 
             >
 
@@ -5370,13 +5696,13 @@ const formatDate = (dateStr) => {
 
               <button
 
-                v-if="!showAddressForm"
+                  v-if="!showAddressForm"
 
-                type="button"
+                  type="button"
 
-                class="btn-primary-addr-sm"
+                  class="btn-primary-addr-sm"
 
-                @click="openAddAddressForm"
+                  @click="openAddAddressForm"
 
               >
 
@@ -5406,11 +5732,11 @@ const formatDate = (dateStr) => {
 
                   <select
 
-                    v-model="addrForm.thanhPho"
+                      v-model="addrForm.thanhPho"
 
-                    @change="onAddrProvinceChange"
+                      @change="onAddrProvinceChange"
 
-                    class="addr-form-select"
+                      class="addr-form-select"
 
                   >
 
@@ -5434,11 +5760,11 @@ const formatDate = (dateStr) => {
 
                   <select
 
-                    v-model="addrForm.phuong"
+                      v-model="addrForm.phuong"
 
-                    :disabled="!addrForm.thanhPho"
+                      :disabled="!addrForm.thanhPho"
 
-                    class="addr-form-select"
+                      class="addr-form-select"
 
                   >
 
@@ -5462,13 +5788,13 @@ const formatDate = (dateStr) => {
 
                   <input
 
-                    v-model="addrForm.diaChiCuThe"
+                      v-model="addrForm.diaChiCuThe"
 
-                    type="text"
+                      type="text"
 
-                    placeholder="Số nhà, ngõ, tên đường..."
+                      placeholder="Số nhà, ngõ, tên đường..."
 
-                    class="addr-form-input"
+                      class="addr-form-input"
 
                   />
 
@@ -5530,13 +5856,13 @@ const formatDate = (dateStr) => {
 
               <div
 
-                v-for="addr in savedAddresses"
+                  v-for="addr in savedAddresses"
 
-                :key="addr.id"
+                  :key="addr.id"
 
-                class="addr-item-card"
+                  class="addr-item-card"
 
-                :class="{ 'is-default': addr.macDinh, 'is-active-choice': selectedAddressId === addr.id }"
+                  :class="{ 'is-default': addr.macDinh, 'is-active-choice': selectedAddressId === addr.id }"
 
               >
 
@@ -5566,11 +5892,11 @@ const formatDate = (dateStr) => {
 
                   <button
 
-                    type="button"
+                      type="button"
 
-                    class="btn-text-act btn-select-addr"
+                      class="btn-text-act btn-select-addr"
 
-                    @click="selectAddressForCheckout(addr); closeAddressModal()"
+                      @click="selectAddressForCheckout(addr); closeAddressModal()"
 
                   >
 
@@ -5580,13 +5906,13 @@ const formatDate = (dateStr) => {
 
                   <button
 
-                    v-if="!addr.macDinh"
+                      v-if="!addr.macDinh"
 
-                    type="button"
+                      type="button"
 
-                    class="btn-text-act btn-set-default"
+                      class="btn-text-act btn-set-default"
 
-                    @click="setAsDefault(addr.id)"
+                      @click="setAsDefault(addr.id)"
 
                   >
 
@@ -5596,11 +5922,11 @@ const formatDate = (dateStr) => {
 
                   <button
 
-                    type="button"
+                      type="button"
 
-                    class="btn-text-act btn-edit-addr"
+                      class="btn-text-act btn-edit-addr"
 
-                    @click="editAddress(addr)"
+                      @click="editAddress(addr)"
 
                   >
 
@@ -5610,13 +5936,13 @@ const formatDate = (dateStr) => {
 
                   <button
 
-                    v-if="!addr.macDinh"
+                      v-if="!addr.macDinh"
 
-                    type="button"
+                      type="button"
 
-                    class="btn-text-act btn-del-addr"
+                      class="btn-text-act btn-del-addr"
 
-                    @click="deleteAddress(addr.id)"
+                      @click="deleteAddress(addr.id)"
 
                   >
 
@@ -5637,8 +5963,6 @@ const formatDate = (dateStr) => {
       </div>
 
     </Teleport>
-
-    />
 
   </div>
 
@@ -7973,6 +8297,32 @@ const formatDate = (dateStr) => {
   font-weight: 800;
 
   color: #0f172a;
+
+}
+
+.item-price-val {
+
+  display: flex;
+
+  flex-direction: column;
+
+  align-items: flex-end;
+
+  line-height: 1.2;
+
+}
+
+.price-original-checkout {
+
+  margin-top: 4px;
+
+  font-size: 12px;
+
+  font-weight: 500;
+
+  color: #94a3b8;
+
+  text-decoration: line-through;
 
 }
 
@@ -11500,19 +11850,17 @@ const formatDate = (dateStr) => {
 
 
 .cost-row.discount-row {
-
-  color: #059669;
-
+  color: #374151;
 }
 
-
+.cost-row.discount-row .campaign-tag-svg,
+.cost-row.discount-row .voucher-tag-svg {
+  color: #ef4444;
+}
 
 .text-discount {
-
-  color: #16a34a;
-
+  color: #ef4444 !important;
   font-weight: 700;
-
 }
 
 
@@ -12250,6 +12598,11 @@ const formatDate = (dateStr) => {
 
 
 
+/* CLIENT QR DEMO: MOMO */
+.client-qr-modal-backdrop{position:fixed;inset:0;z-index:10020;background:rgba(15,23,42,.72);display:flex;align-items:center;justify-content:center;padding:20px;backdrop-filter:blur(5px)}.client-qr-modal{width:min(860px,96vw);background:#fff;border-radius:20px;overflow:hidden;box-shadow:0 28px 80px rgba(0,0,0,.35)}.client-qr-header{display:flex;align-items:center;padding:16px 20px;background:linear-gradient(135deg,#211827,#3a1830);color:#fff}.client-qr-header>div{display:flex;align-items:center;gap:12px}.momo-client-badge{background:linear-gradient(145deg,#a50064,#d10a7b);border-radius:9px;padding:8px 11px;font-weight:900;box-shadow:0 6px 14px rgba(165,0,100,.28)}.client-qr-content{display:grid;grid-template-columns:350px 1fr;gap:22px;padding:24px}.client-qr-left{display:flex;flex-direction:column;align-items:center;text-align:center;border:1px solid #eadde6;border-radius:16px;padding:17px;background:#fffafd}.client-qr-left img{display:block;width:100%;aspect-ratio:1;object-fit:contain;image-rendering:pixelated}.client-qr-left strong{margin-top:9px}.client-qr-left span{font-size:12px;color:#718096;margin-top:4px}.client-qr-right{display:flex;flex-direction:column;gap:13px}.client-waiting{padding:11px;border:1px solid #f5cf83;background:#fff8e8;color:#a45b05;border-radius:10px;font-weight:700;font-size:13px}.client-waiting i{display:inline-block;width:9px;height:9px;border-radius:50%;background:#f59e0b;margin-right:6px;animation:pulse 1s infinite}.client-payment-info{border:1px solid #e8dce4;border-radius:13px;padding:4px 14px}.client-payment-info div{display:flex;align-items:center;justify-content:space-between;gap:15px;padding:12px 0;border-bottom:1px dashed #e4d9e0}.client-payment-info div:last-child{border:0}.client-payment-info span{color:#718096}.client-payment-info strong{text-align:right}.momo-account-number{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.5px;color:#7f1d58}.momo-money{color:#a50064;font-size:20px}.client-qr-right p{margin:0;padding:12px;background:#fff1f7;color:#8c185f;border-radius:10px;line-height:1.5;font-size:13px}.momo-open-payment{display:block;text-align:center;border:1px solid #a50064;border-radius:10px;padding:10px;color:#a50064;background:#fff;text-decoration:none;font-weight:800}.client-close-payment{margin-top:auto;border:0;border-radius:11px;padding:14px;background:linear-gradient(135deg,#a50064,#c60073);color:#fff;font-weight:800;cursor:pointer;box-shadow:0 9px 22px rgba(165,0,100,.2)}.vietqr-img-tag{image-rendering:pixelated}@media(max-width:700px){.client-qr-modal-backdrop{align-items:flex-start;padding:10px}.client-qr-modal{width:100%;max-height:calc(100vh - 20px);overflow:auto;border-radius:16px}.client-qr-header{position:sticky;top:0;z-index:2;padding:14px 16px}.client-qr-content{grid-template-columns:1fr;gap:14px;padding:14px}.client-qr-left{padding:12px}.client-qr-left img{width:min(260px,78vw)}.client-payment-info div{padding:10px 0;font-size:13px}.client-close-payment{position:sticky;bottom:8px;width:100%;min-height:50px}}
+.momo-client-modal{width:min(980px,96vw)}.momo-client-modal .client-qr-content{grid-template-columns:420px 1fr}.momo-copy-value{display:flex;align-items:center;justify-content:flex-end;gap:8px}.momo-copy-value button{border:1px solid #e7bfd5;border-radius:7px;padding:5px 8px;color:#a50064;background:#fff5fa;font-size:11px;font-weight:800;cursor:pointer;white-space:nowrap}.momo-copy-value button:hover{background:#fce7f3}@media(max-width:700px){.momo-client-modal .client-qr-content{grid-template-columns:1fr}.momo-copy-value{flex-wrap:wrap}.momo-copy-value button{padding:4px 7px}}
+.momo-countdown{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:11px 14px;border:1px solid #e7bfd5;border-radius:11px;background:#fff5fa;color:#7f1d58}.momo-countdown span{font-size:13px;font-weight:700}.momo-countdown strong{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:23px;letter-spacing:1px;color:#a50064}.momo-countdown.expired{border-color:#fecaca;background:#fff1f2;color:#b91c1c}.momo-countdown.expired strong{color:#b91c1c}.client-waiting.expired{border-color:#fecaca;background:#fff1f2;color:#b91c1c}.client-waiting.expired i{background:#ef4444}.momo-modal-actions{display:grid;grid-template-columns:1fr auto;gap:10px;margin-top:auto}.momo-modal-actions button{min-height:45px;border-radius:10px;padding:0 18px;font-weight:800;cursor:pointer}.momo-view-order{border:0;background:linear-gradient(135deg,#a50064,#c60073);color:#fff;box-shadow:0 8px 18px rgba(165,0,100,.18)}.momo-dismiss{border:1px solid #d8dee8;background:#fff;color:#475569}@media(max-width:700px){.momo-modal-actions{grid-template-columns:1fr 1fr;position:sticky;bottom:6px;padding-top:5px;background:#fff}.momo-modal-actions button{padding:0 10px}.momo-countdown strong{font-size:20px}}
+
 /* VIETQR CARD & MODAL STYLES */
 .choice-icon-wrap.vietqr-badge-icon {
   display: flex;
@@ -12661,7 +13014,7 @@ const formatDate = (dateStr) => {
   margin-top: 2px;
 }
 .text-campaign-discount {
-  color: #ea580c !important;
+  color: #ef4444 !important;
   font-weight: 700;
 }
 .inline-flex-label {
@@ -12676,5 +13029,393 @@ const formatDate = (dateStr) => {
   flex-shrink: 0;
 }
 
+.cart-voucher-warning-card { width: min(700px, calc(100vw - 28px)); background: #fff; border-radius: 16px; overflow: hidden; box-shadow: 0 24px 70px rgba(15,23,42,.3); }
+.cart-voucher-warning-head { display: flex; justify-content: space-between; gap: 16px; padding: 19px 22px; background: #fffbeb; border-bottom: 1px solid #f5d68a; }
+.cart-voucher-warning-head h3 { margin: 0; color: #b45309; font-size: 18px; }
+.cart-voucher-warning-head p { margin: 5px 0 0; color: #92400e; font-size: 13px; }
+.cart-voucher-warning-body { padding: 20px 22px; }
+.cart-voucher-notice { padding: 11px 13px; border: 1px solid #fde68a; background: #fffaf0; color: #92400e; border-radius: 9px; font-size: 13px; }
+.cart-voucher-compare { display: grid; grid-template-columns: 1fr 34px 1fr; align-items: center; gap: 10px; margin-top: 15px; }
+.cart-voucher-box { min-height: 130px; display: flex; flex-direction: column; gap: 7px; padding: 14px; border: 1px solid #e2e8f0; border-radius: 11px; }
+.cart-voucher-box.old { background: #f8fafc; color: #64748b; }
+.cart-voucher-box.fresh { background: #f0fdf4; border-color: #86efac; color: #166534; }
+.cart-voucher-box > span { font-size: 11px; font-weight: 800; text-transform: uppercase; }
+.cart-voucher-box > strong { font-size: 16px; }
+.cart-voucher-box > b { margin-top: auto; font-size: 17px; }
+.cart-voucher-box .no-voucher { color: #b91c1c; }
+.cart-voucher-arrow { color: #d97706; text-align: center; font-size: 23px; font-weight: 800; }
+.cart-voucher-diff { display: flex; justify-content: space-between; padding: 11px 14px; margin-top: 13px; background: #f8fafc; border-radius: 9px; }
+.cart-voucher-diff strong { color: #15803d; }
+.cart-voucher-warning-actions { display: flex; justify-content: flex-end; gap: 10px; padding: 15px 22px 20px; border-top: 1px solid #f1f5f9; }
+.btn-warning-stay, .btn-warning-apply { padding: 10px 17px; border-radius: 9px; font-weight: 700; cursor: pointer; }
+.btn-warning-stay { background: #fff; color: #64748b; border: 1px solid #cbd5e1; }
+.btn-warning-apply { background: #b45309; color: #fff; border: 1px solid #b45309; }
+@media (max-width: 600px) { .cart-voucher-compare { grid-template-columns: 1fr; } .cart-voucher-arrow { transform: rotate(90deg); } .cart-voucher-warning-actions { flex-direction: column-reverse; } }
+
+/* Card mobile kiểu sàn thương mại điện tử: không ép bảng desktop vào màn nhỏ. */
+@media (max-width: 768px) {
+  .page-hero-banner {
+    padding: 24px 0 22px;
+  }
+
+  .hero-title {
+    font-size: 23px;
+  }
+
+  .page-body-container {
+    margin-top: 14px;
+  }
+
+  .cart-step-layout,
+  .checkout-split-grid {
+    grid-template-columns: minmax(0, 1fr) !important;
+    gap: 14px;
+  }
+
+  .cart-step-table-card,
+  .cart-step-summary-card,
+  .section-card-panel,
+  .summary-section-box {
+    min-width: 0;
+    border-radius: 12px;
+  }
+
+  .cart-item-table-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) !important;
+    gap: 8px;
+    margin: 10px;
+    padding: 14px;
+    border: 1px solid #e2e8f0;
+    border-radius: 12px;
+    background: #fff;
+  }
+
+  .col-cell {
+    min-width: 0;
+  }
+
+  .col-cell.col-product {
+    align-items: flex-start;
+  }
+
+  .prod-thumb-container,
+  .prod-table-pic {
+    width: 76px !important;
+    height: 92px !important;
+    flex: 0 0 76px;
+  }
+
+  .prod-table-pic {
+    object-fit: contain;
+  }
+
+  .prod-table-details,
+  .prod-table-name {
+    min-width: 0;
+    word-break: normal;
+    overflow-wrap: break-word;
+  }
+
+  .col-cell.col-price,
+  .col-cell.col-discount,
+  .col-cell.col-qty,
+  .col-cell.col-total {
+    min-height: 30px;
+    padding-top: 7px;
+    border-top: 1px dashed #edf2f7;
+  }
+
+  .col-cell.col-total {
+    font-size: 15px;
+  }
+
+  .table-footer-row {
+    flex-wrap: wrap;
+    gap: 10px;
+    padding: 14px;
+  }
+
+  .cart-step-summary-card {
+    position: static !important;
+  }
+
+  .form-grid-2,
+  .addr-form-grid-2,
+  .confirm-meta-grid,
+  .vietqr-body-grid {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+
+  .client-confirm-order-card,
+  .client-addr-modal-card,
+  .vietqr-modal-card,
+  .vnpay-waiting-modal-card {
+    width: calc(100vw - 20px) !important;
+    max-height: calc(100dvh - 20px) !important;
+    overflow-y: auto;
+  }
+
+  .confirm-items-table-wrap {
+    overflow-x: auto;
+  }
+
+  .checkout-step-container {
+    padding-bottom: 78px;
+  }
+
+  .checkout-flow-breadcrumbs {
+    overflow-x: auto;
+    justify-content: flex-start;
+    scrollbar-width: none;
+    white-space: nowrap;
+  }
+
+  .checkout-flow-breadcrumbs::-webkit-scrollbar {
+    display: none;
+  }
+
+  .section-card-panel,
+  .summary-section-box {
+    padding: 16px 14px;
+    box-shadow: none;
+  }
+
+  .payment-choice-card {
+    padding: 12px;
+    gap: 10px;
+  }
+
+  .cart-items-list-scroll .cart-item-row {
+    display: grid;
+    grid-template-columns: 68px minmax(0, 1fr);
+    gap: 10px;
+    align-items: start;
+    padding: 12px 0;
+  }
+
+  .cart-items-list-scroll .item-thumb-box {
+    width: 68px;
+    height: 82px;
+  }
+
+  .cart-items-list-scroll .item-thumb-box img {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+  }
+
+  .cart-items-list-scroll .item-details-col,
+  .cart-items-list-scroll .item-product-name {
+    min-width: 0;
+  }
+
+  .cart-items-list-scroll .item-product-name {
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    line-height: 1.4;
+  }
+
+  .cart-items-list-scroll .item-qty-price-row {
+    align-items: flex-end;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .final-totals-box {
+    margin-bottom: 0;
+  }
+
+  .final-totals-box .grand-total-line {
+    position: fixed;
+    z-index: 1001;
+    left: 0;
+    bottom: 0;
+    width: 47%;
+    height: 68px;
+    margin: 0;
+    padding: 8px 8px 8px 12px;
+    background: #fff;
+    border-top: 1px solid #e2e8f0;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    align-items: flex-end;
+    gap: 2px;
+  }
+
+  .final-totals-box .grand-label {
+    font-size: 10px;
+    color: #64748b;
+  }
+
+  .final-totals-box .grand-value {
+    font-size: clamp(16px, 4.6vw, 20px);
+    white-space: nowrap;
+  }
+
+  .final-totals-box .btn-place-order-main {
+    position: fixed;
+    z-index: 1001;
+    right: 0;
+    bottom: 0;
+    width: 53%;
+    height: 68px;
+    padding: 0 12px;
+    border-radius: 0;
+    box-shadow: none;
+  }
+
+  .payment-methods-stack { gap: 9px; }
+
+  .payment-choice-card {
+    display: grid !important;
+    grid-template-columns: 20px 42px minmax(0, 1fr);
+    align-items: start !important;
+    gap: 10px !important;
+    padding: 12px !important;
+    border-radius: 10px !important;
+    min-height: 0;
+  }
+
+  .payment-choice-card.active {
+    border-color: #ee4d2d !important;
+    background: #fff8f6 !important;
+    box-shadow: inset 3px 0 0 #ee4d2d !important;
+  }
+
+  .choice-radio-wrap {
+    display: flex;
+    justify-content: center;
+    padding-top: 10px;
+  }
+
+  .choice-radio-wrap input {
+    width: 17px;
+    height: 17px;
+    margin: 0;
+    accent-color: #ee4d2d;
+  }
+
+  .choice-icon-wrap {
+    width: 42px !important;
+    height: 42px !important;
+    min-width: 42px;
+    justify-content: center;
+    overflow: hidden;
+    border-radius: 8px !important;
+    background: #f8fafc;
+  }
+
+  .cod-truck-logo-img,
+  .vnpay-logo-img {
+    max-width: 34px;
+    max-height: 24px;
+    object-fit: contain;
+  }
+
+  .choice-info-wrap {
+    min-width: 0;
+    gap: 4px;
+    text-align: left !important;
+  }
+
+  .title-with-pill {
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+
+  .choice-title {
+    display: block;
+    font-size: 13px !important;
+    line-height: 1.35;
+    text-align: left !important;
+  }
+
+  .choice-desc {
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    font-size: 11px !important;
+    line-height: 1.4;
+    text-align: left !important;
+  }
+
+  .pay-rec-badge {
+    font-size: 9px !important;
+    padding: 2px 6px !important;
+  }
+
+  .final-totals-box .grand-total-line {
+    width: 56%;
+    height: 62px;
+    padding: 7px 10px 7px 14px;
+    align-items: flex-start;
+    border-top: 1px solid #e5e7eb;
+    box-shadow: 0 -4px 14px rgba(15, 23, 42, 0.08);
+  }
+
+  .final-totals-box .grand-value {
+    color: #ee4d2d !important;
+    font-size: clamp(17px, 5vw, 21px);
+  }
+
+  .final-totals-box .btn-place-order-main {
+    width: 44%;
+    height: 62px;
+    background: #ee4d2d !important;
+    color: #fff !important;
+    font-size: 15px;
+  }
+
+  .final-totals-box .btn-place-order-main:disabled {
+    background: #f6a38e !important;
+  }
+}
+
+</style>
+
+<style scoped>
+/* VietQR client đồng bộ giao diện thanh toán tại quầy */
+.vietqr-modal-backdrop{padding:18px;background:rgba(15,23,42,.68);backdrop-filter:blur(3px)}
+.vietqr-modal-card{width:min(1080px,97vw);max-width:none;max-height:96vh;border-radius:18px;background:#f8fafc;border:1px solid #cbd5e1;box-shadow:0 28px 80px rgba(0,0,0,.38)}
+.vietqr-header{position:relative;display:flex;align-items:center;padding:20px 26px 16px;background:#f8fafc;color:#17324d;border-bottom:1px solid #dce4ec}
+.vietqr-header-left{display:flex;flex-direction:column;align-items:flex-start;gap:4px}
+.vietqr-header-title{font-size:22px;font-weight:850;color:#07549a}
+.vietqr-header-left small{font-size:13px;color:#718198}
+.vietqr-order-pill{margin-left:auto;margin-right:44px;padding:8px 13px;border-radius:9px;background:#e7edf4;color:#24364b;font-size:12px;font-weight:800;white-space:nowrap}
+.vietqr-close-x{position:absolute;right:18px;top:14px;color:#64748b;font-size:28px}
+.vietqr-body-grid{grid-template-columns:470px 1fr;gap:24px;padding:22px}
+.vietqr-left-col{gap:10px;background:#fff;border:1px solid #ccd8e5;border-radius:15px;padding:14px}
+.vietqr-frame-box{width:100%;padding:0;border:0;border-radius:9px;box-shadow:none;overflow:hidden}
+.vietqr-img-tag{width:100%;max-width:none;aspect-ratio:1;object-fit:contain}
+.vietqr-scan-guide{width:100%;display:flex;flex-direction:column;align-items:center;gap:3px;padding:8px;border:0;background:#fff;color:#52647a;text-align:center;font-size:12px}
+.vietqr-scan-guide strong,.vietqr-scan-guide b{color:#17324d}
+.vietqr-right-col{gap:12px}
+.vietqr-status-bar{padding:11px 13px;border-radius:10px;font-size:13px}
+.vietqr-status-bar.expired{background:#fff1f2;border-color:#fecdd3;color:#be123c}
+.vietqr-status-bar.expired .pulse-indicator{background:#e11d48;animation:none;box-shadow:none}
+.vietqr-status-bar .status-text{flex:1}
+.vietqr-countdown{min-width:54px;text-align:right;font-variant-numeric:tabular-nums;font-size:15px;color:inherit}
+.vietqr-details-table,.vietqr-client-summary{background:#fff;border:1px solid #d8e1ea;border-radius:13px;padding:6px 15px}
+.vietqr-details-table{gap:0}
+.vietqr-detail-row,.vietqr-client-summary>div{display:flex;align-items:center;justify-content:space-between;gap:18px;padding:11px 0;border-bottom:1px dashed #d6dee7;font-size:13px}
+.vietqr-detail-row:last-child,.vietqr-client-summary>div:last-child{border-bottom:0}
+.highlight-amount-row .price-val{font-size:20px}
+.vietqr-client-summary span{color:#718096}.vietqr-client-summary strong{text-align:right;color:#24364b}.vietqr-client-summary>div:last-child strong{color:#dc2626}
+.vietqr-warning-note{margin-top:auto;padding:13px;background:#fff5d9;border-left:4px solid #f5a623;border-radius:7px;color:#9a5b08;font-size:12px;line-height:1.5}
+.vietqr-action-buttons{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:0}
+.btn-view-order-later,.btn-dismiss-vietqr{min-height:42px;border-radius:8px;font-weight:750;cursor:pointer}
+.btn-view-order-later{background:#0756a5;border:1px solid #0756a5;color:#fff}
+.btn-dismiss-vietqr{background:#fff;border:1px solid #cbd5e1;color:#475569}
+.btn-view-order-later:hover{background:#064887}
+.btn-dismiss-vietqr:hover{background:#f1f5f9}
+@media(max-width:820px){.vietqr-modal-card{max-height:94vh;overflow:auto}.vietqr-body-grid{grid-template-columns:1fr}.vietqr-left-col{width:min(470px,100%);margin:auto}.vietqr-order-pill{display:none}}
 </style>
 
