@@ -180,6 +180,11 @@ public class LichSuCaLamViecServiceImpl implements LichSuCaLamViecService {
 
     @Override
     public LichSuCaLamViec dongCa(DongMoCaRequest req) {
+        return dongCa(req, null, true);
+    }
+
+    @Override
+    public LichSuCaLamViec dongCa(DongMoCaRequest req, Long actorStaffId, boolean isAdmin) {
         if (req.getId() == null) {
             throw new IllegalArgumentException("Thiếu ID ca làm việc cần đóng");
         }
@@ -188,6 +193,13 @@ public class LichSuCaLamViecServiceImpl implements LichSuCaLamViecService {
 
         if (ls.getTrangThai() != null && ls.getTrangThai() == 0) {
             throw new IllegalArgumentException("Ca làm việc này đã được đóng trước đó!");
+        }
+
+        if (!isAdmin) {
+            Long ownerId = ls.getNhanVien() != null ? ls.getNhanVien().getId() : null;
+            if (actorStaffId == null || !actorStaffId.equals(ownerId)) {
+                throw new SecurityException("Bạn chỉ có thể đóng ca làm việc do chính mình mở. Không thể đóng ca của nhân viên khác!");
+            }
         }
 
         if (req.getTienMatCuoiCa() == null || req.getTienMatCuoiCa().compareTo(BigDecimal.ZERO) < 0) {

@@ -16,6 +16,8 @@ public interface LichSuCaLamViecService {
 
     LichSuCaLamViec dongCa(DongMoCaRequest request);
 
+    LichSuCaLamViec dongCa(DongMoCaRequest request, Long actorStaffId, boolean isAdmin);
+
     Optional<LichSuCaLamViec> getCurrentOpenShift(Long nhanVienId);
 
     ShiftCashSummaryDTO getShiftSummary(Long id);
