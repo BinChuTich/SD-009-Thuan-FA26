@@ -20,6 +20,7 @@ import { getShippingConfig, calculateGhnShippingFee, invalidateShippingConfigCac
 import SoDiaChiGiaoHang from '@/components/ThanhToan/SoDiaChiGiaoHang.vue'
 import PhuongThucThanhToan from '@/components/ThanhToan/PhuongThucThanhToan.vue'
 import XemLaiDonHang from '@/components/ThanhToan/XemLaiDonHang.vue'
+import GhnLogoBadge from '@/components/GhnLogoBadge.vue'
 
 const router = useRouter()
 
@@ -1350,7 +1351,7 @@ const handleConfirmPlaceOrder = async () => {
                   <span>-{{ formatCurrency(voucherDiscount) }}</span>
                 </div>
                 <div class="cp-row">
-                  <span>Phí vận chuyển:</span>
+                  <span class="shipping-label-with-ghn">Phí vận chuyển: <GhnLogoBadge :height="16" /></span>
                   <span>{{ shippingFee === 0 ? 'MIỄN PHÍ' : formatCurrency(shippingFee) }}</span>
                 </div>
                 <div class="cp-divider"></div>
@@ -3217,5 +3218,12 @@ const handleConfirmPlaceOrder = async () => {
     display: grid !important;
     grid-template-columns: minmax(0, 1fr) !important;
   }
+}
+
+.shipping-label-with-ghn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: nowrap;
 }
 </style>

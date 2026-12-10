@@ -11,6 +11,7 @@ import { currentClientUser, isClientLoggedIn } from '@/utils/taiKhoanKhachHang.j
 import ModalDangNhap from '@/components/BocCuc/ModalDangNhap.vue'
 import ModalSuaThongTinDon from '@/components/DonHang/ModalSuaThongTinDon.vue'
 import { resolveProductImageUrl, NEUTRAL_PRODUCT_PLACEHOLDER } from '@/utils/luuTruGioHang.js'
+import GhnLogoBadge from '@/components/GhnLogoBadge.vue'
 
 const router = useRouter()
 const route = useRoute()
@@ -1265,14 +1266,13 @@ onUnmounted(() => {
                 </div>
                 <div class="v-sum-row">
                   <template v-if="!isPosOrder(selectedOrder)">
-                    <span>Phí vận chuyển ({{ selectedOrder.donViVanChuyen || "GHN" }})</span>
+                    <span class="shipping-label-with-ghn">Phí vận chuyển <GhnLogoBadge :height="16" /></span>
                   </template>
                   <template v-else>
                     <span>Hình thức nhận</span>
                     <span class="tag-pos-mini">Mua &amp; nhận tại quầy (0 ₫)</span>
                   </template>
                   <span v-if="!isPosOrder(selectedOrder)" class="ship-val">
-                    <img v-if="(selectedOrder.phiShip || selectedOrder.phiVanChuyen) > 0" src="https://cdn.haitrieu.com/wp-content/uploads/2022/05/Logo-GHN-Orange.png" alt="GHN" class="ghn-mini-logo" />
                     + {{ getOrderShippingFee(selectedOrder) > 0 ? formatCurrency(getOrderShippingFee(selectedOrder)) : '0 ₫' }}
                   </span>
                 </div>
@@ -1415,7 +1415,7 @@ onUnmounted(() => {
                   </div>
 
                   <div v-if="getOrderShippingFee(selectedOrder) > 0" class="calc-field-row">
-                    <span class="calc-label">Phí vận chuyển</span>
+                    <span class="calc-label shipping-label-with-ghn">Phí vận chuyển <GhnLogoBadge :height="16" /></span>
                     <span class="calc-val">+{{ formatCurrency(getOrderShippingFee(selectedOrder)) }}</span>
                   </div>
 
@@ -3749,5 +3749,12 @@ onUnmounted(() => {
   .payment-method-switcher select,
   .payment-method-switcher .btn-pay-now,
   .timer-warning-box > .btn-pay-now { width: 100%; }
+}
+
+.shipping-label-with-ghn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: nowrap;
 }
 </style>

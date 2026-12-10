@@ -46,6 +46,7 @@ import { notifyOrderSuccess, fetchNotifications } from '@/utils/thongBao.js'
 import { createBrandedQrDataUrl } from '@/utils/brandedQr.js'
 
 import { calculateGhnShippingFee, getShippingConfig, invalidateShippingConfigCache } from '@/services/ghnService.js'
+import GhnLogoBadge from '@/components/GhnLogoBadge.vue'
 
 
 
@@ -5164,7 +5165,7 @@ const formatDate = (dateStr) => {
 
               <div class="cost-row">
 
-                <span>Phí vận chuyển (GHN):</span>
+                <span class="shipping-label-with-ghn">Phí vận chuyển: <GhnLogoBadge :height="16" /></span>
 
                 <strong>{{ shippingFee === 0 ? 'MIỄN PHÍ' : ('+ ' + formatCurrency(shippingFee || 0)) }}</strong>
 
@@ -13416,5 +13417,6 @@ const formatDate = (dateStr) => {
 .btn-view-order-later:hover{background:#064887}
 .btn-dismiss-vietqr:hover{background:#f1f5f9}
 @media(max-width:820px){.vietqr-modal-card{max-height:94vh;overflow:auto}.vietqr-body-grid{grid-template-columns:1fr}.vietqr-left-col{width:min(470px,100%);margin:auto}.vietqr-order-pill{display:none}}
+.shipping-label-with-ghn{display:inline-flex;align-items:center;gap:6px;flex-wrap:nowrap}
 </style>
 

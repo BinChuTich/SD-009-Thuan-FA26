@@ -175,6 +175,8 @@ public class HoaDonService {
 
     private final HoaDonRepository hoaDonRepository;
 
+    private final Object autoCancelLock = new Object();
+
 
 
     private final ChiTietHoaDonRepository chiTietHoaDonRepository;
@@ -717,11 +719,13 @@ public class HoaDonService {
 
         for (HoaDon h : filtered) {
 
-
+            if (isExpiredVnPayOrder(h)) {
+                try {
+                    cancelSingleVnPayOrder(h, "Hệ thống tự động hủy đơn do quá hạn thanh toán online (5 phút)");
+                } catch (Exception ignored) {}
+            }
 
             syncInvoiceTotals(h);
-
-
 
         }
 
@@ -1534,7 +1538,7 @@ public class HoaDonService {
 
      */
 
-    @Scheduled(fixedDelay = 15000)
+    @Scheduled(fixedDelay = 5000)
 
     @Transactional
 
@@ -1802,57 +1806,66 @@ public class HoaDonService {
 
 
     @Transactional
-
     public void cancelSingleVnPayOrder(HoaDon hd, String cancelReason) {
+        synchronized (autoCancelLock) {
+            if (hd == null || Integer.valueOf(6).equals(hd.getTrangThai())) {
+                return;
+            }
 
-        if (hd == null || Integer.valueOf(6).equals(hd.getTrangThai())) {
+            if (hd.getId() != null) {
+                Optional<HoaDon> latestOpt = hoaDonRepository.findById(hd.getId());
+                if (latestOpt.isPresent() && Integer.valueOf(6).equals(latestOpt.get().getTrangThai())) {
+                    HoaDon latest = latestOpt.get();
+                    hd.setTrangThai(latest.getTrangThai());
+                    hd.setNgayCapNhat(latest.getNgayCapNhat());
+                    hd.setNguoiCapNhat(latest.getNguoiCapNhat());
+                    hd.setGhiChu(latest.getGhiChu());
+                    return;
+                }
+            }
 
-            return;
+            Integer previousStatus = hd.getTrangThai();
 
-        }
+            boolean stockWasDeducted = previousStatus != null && previousStatus >= 2 && previousStatus != 6;
 
-        Integer previousStatus = hd.getTrangThai();
+            hd.setTrangThai(6); // 6: Đã hủy
 
-        boolean stockWasDeducted = previousStatus != null && previousStatus >= 2 && previousStatus != 6;
+            hd.setNgayCapNhat(Instant.now());
 
-        hd.setTrangThai(6); // 6: Đã hủy
+            hd.setNguoiCapNhat("Hệ thống");
 
-        hd.setNgayCapNhat(Instant.now());
+            // Đơn thanh toán online quá hạn vẫn ở Chờ xác nhận và chưa từng trừ kho.
+            // Chỉ hoàn nếu trước khi hủy đơn đã ở trạng thái xác nhận trở lên.
 
-        hd.setNguoiCapNhat("Hệ thống");
+            if (stockWasDeducted) try {
 
+                List<ChiTietHoaDon> details = chiTietHoaDonRepository.findByIdHoaDon_Id(hd.getId());
 
+                if (details != null && !details.isEmpty()) {
 
-        // Đơn thanh toán online quá hạn vẫn ở Chờ xác nhận và chưa từng trừ kho.
-        // Chỉ hoàn nếu trước khi hủy đơn đã ở trạng thái xác nhận trở lên.
+                    for (ChiTietHoaDon cthd : details) {
 
-        if (stockWasDeducted) try {
+                        if (cthd.getIdChiTietSanPham() != null && cthd.getIdChiTietSanPham().getId() != null) {
 
-            List<ChiTietHoaDon> details = chiTietHoaDonRepository.findByIdHoaDon_Id(hd.getId());
+                            Long vid = cthd.getIdChiTietSanPham().getId();
 
-            if (details != null && !details.isEmpty()) {
+                            int qty = cthd.getSoLuong() != null ? cthd.getSoLuong() : 0;
 
-                for (ChiTietHoaDon cthd : details) {
+                            if (qty > 0) {
 
-                    if (cthd.getIdChiTietSanPham() != null && cthd.getIdChiTietSanPham().getId() != null) {
+                                Optional<ChiTietSanPham> ctspOpt = chiTietSanPhamRepository.findById(vid);
 
-                        Long vid = cthd.getIdChiTietSanPham().getId();
+                                if (ctspOpt.isPresent()) {
 
-                        int qty = cthd.getSoLuong() != null ? cthd.getSoLuong() : 0;
+                                    ChiTietSanPham ctsp = ctspOpt.get();
 
-                        if (qty > 0) {
+                                    int curStock = ctsp.getSoLuong() != null ? ctsp.getSoLuong() : 0;
 
-                            Optional<ChiTietSanPham> ctspOpt = chiTietSanPhamRepository.findById(vid);
+                                    ctsp.setSoLuong(curStock + qty);
 
-                            if (ctspOpt.isPresent()) {
+                                    chiTietSanPhamRepository.save(ctsp);
 
-                                ChiTietSanPham ctsp = ctspOpt.get();
-
-                                int curStock = ctsp.getSoLuong() != null ? ctsp.getSoLuong() : 0;
-
-                                ctsp.setSoLuong(curStock + qty);
-
-                                chiTietSanPhamRepository.save(ctsp);
+                                }
 
                             }
 
@@ -1862,62 +1875,56 @@ public class HoaDonService {
 
                 }
 
+            } catch (Exception ex) {
+
+                System.err.println("Lỗi hoàn tồn kho khi hủy đơn thanh toán online quá hạn: " + ex.getMessage());
+
             }
 
-        } catch (Exception ex) {
+            String currentNote = hd.getGhiChu() != null ? hd.getGhiChu().trim() : "";
 
-            System.err.println("Lỗi hoàn tồn kho khi hủy đơn thanh toán online quá hạn: " + ex.getMessage());
+            if (!currentNote.isEmpty() && !currentNote.contains("Tự động hủy")) {
 
+                hd.setGhiChu(currentNote + " - " + cancelReason);
+
+            } else if (currentNote.isEmpty()) {
+
+                hd.setGhiChu(cancelReason);
+
+            }
+
+            hoaDonRepository.save(hd);
+
+            // Ghi nhật ký vào LichSuHoaDon
+
+            try {
+
+                LichSuHoaDon log = new LichSuHoaDon();
+
+                log.setIdHoaDon(hd);
+
+                log.setTrangThai(6);
+
+                log.setThoiGian(Instant.now());
+
+                log.setHanhDong(cancelReason);
+
+                log.setGhiChu(cancelReason);
+
+                log.setNguoiThucHien("Hệ thống");
+
+                log.setVaiTroNguoiThucHien("Hệ thống");
+
+                lichSuHoaDonRepository.save(log);
+
+            } catch (Exception ex) {
+
+                System.err.println("Lỗi ghi log lịch sử hủy đơn thanh toán online: " + ex.getMessage());
+
+            }
+
+            System.out.println("==> [ONLINE PAYMENT AUTO CANCEL] Đã tự động hủy đơn hàng #" + hd.getMaHoaDon() + " do quá hạn 5 phút chưa thanh toán");
         }
-
-
-
-        String currentNote = hd.getGhiChu() != null ? hd.getGhiChu().trim() : "";
-
-        if (!currentNote.isEmpty() && !currentNote.contains("Tự động hủy")) {
-
-            hd.setGhiChu(currentNote + " - " + cancelReason);
-
-        } else if (currentNote.isEmpty()) {
-
-            hd.setGhiChu(cancelReason);
-
-        }
-
-        hoaDonRepository.save(hd);
-
-
-
-        // Ghi nhật ký vào LichSuHoaDon
-
-        try {
-
-            LichSuHoaDon log = new LichSuHoaDon();
-
-            log.setIdHoaDon(hd);
-
-            log.setTrangThai(6);
-
-            log.setThoiGian(Instant.now());
-
-            log.setHanhDong(cancelReason);
-
-            log.setGhiChu(cancelReason);
-
-            log.setNguoiThucHien("Hệ thống");
-
-            log.setVaiTroNguoiThucHien("Hệ thống");
-
-            lichSuHoaDonRepository.save(log);
-
-        } catch (Exception ex) {
-
-            System.err.println("Lỗi ghi log lịch sử hủy đơn thanh toán online: " + ex.getMessage());
-
-        }
-
-        System.out.println("==> [ONLINE PAYMENT AUTO CANCEL] Đã tự động hủy đơn hàng #" + hd.getMaHoaDon() + " do quá hạn 5 phút chưa thanh toán");
-
     }
 
 

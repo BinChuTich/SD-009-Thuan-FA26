@@ -342,10 +342,12 @@ const isWaitingInvoice = (item) => {
   return isStoreWaiting || isWaitingNote
 }
 
-const loadHoaDon = async () => {
+const loadHoaDon = async ({ silent = false } = {}) => {
   try {
-    loading.value = true
-    errorMessage.value = ''
+    if (!silent) {
+      loading.value = true
+      errorMessage.value = ''
+    }
 
     let result = null
     try {
@@ -353,8 +355,10 @@ const loadHoaDon = async () => {
       result = response?.data
     } catch (httpError) {
       console.error('Lỗi kết nối máy chủ API /api/hoa-don:', httpError)
-      errorMessage.value = 'Không thể kết nối đến máy chủ. Vui lòng kiểm tra dịch vụ backend.'
-      invoiceList.value = []
+      if (!silent) {
+        errorMessage.value = 'Không thể kết nối đến máy chủ. Vui lòng kiểm tra dịch vụ backend.'
+        invoiceList.value = []
+      }
       return
     }
 
@@ -567,12 +571,20 @@ const loadHoaDon = async () => {
     const resolvedInvoices = await Promise.all(invoicePromises)
     invoiceList.value = resolvedInvoices.filter(Boolean)
 
-    currentPage.value = 1
+    if (!silent) {
+      currentPage.value = 1
+    } else if (currentPage.value > totalPages.value) {
+      currentPage.value = totalPages.value
+    }
   } catch (error) {
     console.error('Lỗi lấy danh sách hóa đơn:', error)
-    errorMessage.value = 'Không thể tải dữ liệu hóa đơn. Vui lòng thử lại.'
+    if (!silent) {
+      errorMessage.value = 'Không thể tải dữ liệu hóa đơn. Vui lòng thử lại.'
+    }
   } finally {
-    loading.value = false
+    if (!silent) {
+      loading.value = false
+    }
   }
 }
 
@@ -655,10 +667,71 @@ const changePage = (page) => {
   currentPage.value = page
 }
 
-// Tải dữ liệu khi mở trang và làm mới khi quay lại tab trình duyệt.
+// Tải dữ liệu khi mở trang và làm mới đồng bộ nền.
+let liveSyncTimer = null
+let isSyncingList = false
+
+const syncHoaDonLive = async () => {
+  if (isSyncingList || loading.value || document.visibilityState !== 'visible') return
+  isSyncingList = true
+  try {
+    const response = await api.get('/api/hoa-don')
+    const dataList = extractInvoiceArray(response?.data)
+    const validDataList = dataList.filter(item => item && typeof item === 'object' && !isWaitingInvoice(item))
+
+    const existingById = new Map(invoiceList.value.map(inv => [inv.id, inv]))
+    const autoCancelledCodes = []
+
+    const hasListMismatch =
+      validDataList.length !== invoiceList.value.length ||
+      validDataList.some(raw => !existingById.has(raw.id))
+
+    if (hasListMismatch) {
+      validDataList.forEach(raw => {
+        const prev = existingById.get(raw.id)
+        const nextStatus = Number(raw.trangThai)
+        const noteText = String(raw.ghiChu || '')
+        if (prev && prev.status !== 6 && nextStatus === 6 && noteText.toLowerCase().includes('quá hạn thanh toán')) {
+          autoCancelledCodes.push(raw.maHoaDon || prev.code)
+        }
+      })
+      await loadHoaDon({ silent: true })
+    } else {
+      validDataList.forEach(raw => {
+        const target = existingById.get(raw.id)
+        if (!target) return
+        const prevStatus = Number(target.status)
+        const nextStatus = Number(raw.trangThai)
+        const nextPaymentStatus = Number(raw.trangThaiThanhToan ?? 0)
+        const nextNote = raw.ghiChu || ''
+        if (prevStatus !== 6 && nextStatus === 6 && nextNote.toLowerCase().includes('quá hạn thanh toán')) {
+          autoCancelledCodes.push(target.code || raw.maHoaDon)
+        }
+        target.status = nextStatus
+        target.paymentStatus = nextPaymentStatus
+        target.note = nextNote
+        if (Number(raw.tienSauGiamGia || 0) > 0) {
+          target.totalPrice = Number(raw.tienSauGiamGia)
+        }
+      })
+    }
+
+    if (autoCancelledCodes.length > 0) {
+      showToast(
+        `Đơn hàng ${autoCancelledCodes.join(', ')} đã tự động hủy do quá hạn thanh toán online (5 phút).`,
+        'warning'
+      )
+    }
+  } catch (err) {
+    // Bỏ qua lỗi mạng tạm thời khi đồng bộ nền
+  } finally {
+    isSyncingList = false
+  }
+}
+
 const refreshHoaDonWhenVisible = () => {
   if (document.visibilityState === 'visible') {
-    loadHoaDon()
+    syncHoaDonLive()
   }
 }
 
@@ -670,6 +743,7 @@ onMounted(() => {
     filters.value.startDate = getTodayString()
   }
   loadHoaDon()
+  liveSyncTimer = setInterval(syncHoaDonLive, 5000)
   document.addEventListener('visibilitychange', refreshHoaDonWhenVisible)
 })
 
@@ -698,6 +772,10 @@ const showToast = (message, type = 'success') => {
 }
 
 onBeforeUnmount(() => {
+  if (liveSyncTimer) {
+    clearInterval(liveSyncTimer)
+    liveSyncTimer = null
+  }
   document.removeEventListener('visibilitychange', refreshHoaDonWhenVisible)
   if (toastTimer) {
     clearTimeout(toastTimer)
