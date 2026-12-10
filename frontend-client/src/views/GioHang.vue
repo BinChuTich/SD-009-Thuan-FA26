@@ -819,6 +819,14 @@ const goToCheckoutStep = async () => {
 
   await syncCartStock()
 
+  if (activeCheckoutItems.value.length === 0) {
+
+    showAppToast('Sản phẩm bạn chọn hiện đã hết hàng hoặc ngừng kinh doanh, không thể tiến hành thanh toán!', 'warning')
+
+    return
+
+  }
+
   if (availableVouchers.value.length === 0) {
     await fetchPublicVouchers({ allowAutoApply: true })
   } else {
@@ -873,24 +881,46 @@ const onImgError = (e) => {
 
 
 
-const selectedItemIds = ref(cartItems.value.map(i => i.variantId))
+const isItemUnavailable = (item) => {
+  if (!item) return true
+  return Boolean(item.isDiscontinued) || (item.maxStock != null && Number(item.maxStock) <= 0)
+}
+
+const selectableCartItems = computed(() => {
+  return cartItems.value.filter(item => !isItemUnavailable(item))
+})
+
+const selectedItemIds = ref(
+  cartItems.value.filter(i => !isItemUnavailable(i)).map(i => i.variantId)
+)
 const justPlacedOrder = ref(false)
+let prevCartIds = new Set(cartItems.value.map(i => i.variantId))
 
 
 
 watch(cartItems, (newItems) => {
 
-  // Tự động giữ các ID hợp lệ
+  const selectableIds = new Set(
+    newItems.filter(i => !isItemUnavailable(i)).map(i => i.variantId)
+  )
 
-  const validIds = new Set(newItems.map(i => i.variantId))
+  const filtered = selectedItemIds.value.filter(id => selectableIds.has(id))
+  const newlyAddedSelectable = newItems
+    .filter(i => !prevCartIds.has(i.variantId) && selectableIds.has(i.variantId))
+    .map(i => i.variantId)
 
-  selectedItemIds.value = selectedItemIds.value.filter(id => validIds.has(id))
+  const nextSelected = newlyAddedSelectable.length > 0
+    ? Array.from(new Set([...filtered, ...newlyAddedSelectable]))
+    : filtered
 
-  if (currentStep.value === 'cart' && !justPlacedOrder.value && selectedItemIds.value.length === 0 && newItems.length > 0) {
-
-    selectedItemIds.value = newItems.map(i => i.variantId)
-
+  if (
+    nextSelected.length !== selectedItemIds.value.length
+    || nextSelected.some((id, idx) => id !== selectedItemIds.value[idx])
+  ) {
+    selectedItemIds.value = nextSelected
   }
+
+  prevCartIds = new Set(newItems.map(i => i.variantId))
 
 }, { deep: true })
 
@@ -898,7 +928,8 @@ watch(cartItems, (newItems) => {
 
 const isAllSelected = computed(() => {
 
-  return cartItems.value.length > 0 && selectedItemIds.value.length === cartItems.value.length
+  return selectableCartItems.value.length > 0
+    && selectableCartItems.value.every(i => selectedItemIds.value.includes(i.variantId))
 
 })
 
@@ -906,13 +937,21 @@ const isAllSelected = computed(() => {
 
 const toggleSelectAll = () => {
 
+  if (selectableCartItems.value.length === 0) {
+
+    selectedItemIds.value = []
+
+    return
+
+  }
+
   if (isAllSelected.value) {
 
     selectedItemIds.value = []
 
   } else {
 
-    selectedItemIds.value = cartItems.value.map(i => i.variantId)
+    selectedItemIds.value = selectableCartItems.value.map(i => i.variantId)
 
   }
 
@@ -922,7 +961,7 @@ const toggleSelectAll = () => {
 
 const activeCheckoutItems = computed(() => {
 
-  return cartItems.value.filter(item => selectedItemIds.value.includes(item.variantId))
+  return cartItems.value.filter(item => !isItemUnavailable(item) && selectedItemIds.value.includes(item.variantId))
 
 })
 
@@ -3230,162 +3269,119 @@ const loadSampleProductToCart = async () => {
 
 
 
+let cartStockSyncPromise = null
 const syncCartStock = async () => {
-
+  if (cartStockSyncPromise) return cartStockSyncPromise
   if (!cartItems.value || cartItems.value.length === 0) {
-
     return
-
   }
 
-  let updated = false
+  cartStockSyncPromise = (async () => {
+    let updated = false
+    const validItems = []
 
-  const validItems = []
-
-
-
-  for (const item of cartItems.value) {
-
-    if (!item.variantId) continue
-
-    try {
-
-      const res = await api.get(`/api/chi-tiet-san-pham/${item.variantId}`)
-
-      if (res.data) {
-
-        const freshStock = res.data.soLuong != null
-
-            ? res.data.soLuong
-
-            : (res.data.soLuongTon != null ? res.data.soLuongTon : 0)
-
-        item.maxStock = freshStock
-
-
-
-        const varStatus = res.data.trangThai != null ? Number(res.data.trangThai) : 1
-
-        const prodStatus = res.data.trangThaiSanPham != null
-
-            ? Number(res.data.trangThaiSanPham)
-
-            : (res.data.idSanPham?.trangThai != null
-
-                ? Number(res.data.idSanPham.trangThai)
-
-                : (res.data.sanPham?.trangThai != null ? Number(res.data.sanPham.trangThai) : 1))
-
-
-
-        item.isDiscontinued = (varStatus === 0 || prodStatus === 0)
-
-
-
-        if (item.isDiscontinued || freshStock <= 0) {
-
-          if (freshStock <= 0) item.maxStock = 0
-
-          selectedItemIds.value = selectedItemIds.value.filter(id => id !== item.variantId)
-
-        } else if (item.quantity > freshStock) {
-
-          item.quantity = freshStock
-
-        }
-
-        // Tự động đồng bộ đúng ảnh thật của biến thể từ CSDL
-
-        const realVariantImg = res.data.anhDaiDien || res.data.hinhAnh || ''
-
-        if (realVariantImg) {
-
-          if (item.image !== realVariantImg) {
-
-            item.image = realVariantImg
-
+    for (const item of cartItems.value) {
+      if (!item.variantId) continue
+      try {
+        const res = await api.get(`/api/chi-tiet-san-pham/${item.variantId}`, { params: { _ts: Date.now() } })
+        if (res.data) {
+          const freshStock = Math.max(0, Number(
+            res.data.soLuong != null
+              ? res.data.soLuong
+              : (res.data.soLuongTon != null ? res.data.soLuongTon : 0)
+          ))
+          if (Number(item.maxStock) !== freshStock) {
+            item.maxStock = freshStock
             updated = true
-
           }
 
-        } else if (item.image && (item.image.includes('unsplash') || item.image.includes('default_tshirt'))) {
+          const varStatus = res.data.trangThai != null ? Number(res.data.trangThai) : 1
+          const prodStatus = res.data.trangThaiSanPham != null
+            ? Number(res.data.trangThaiSanPham)
+            : (res.data.idSanPham?.trangThai != null
+                ? Number(res.data.idSanPham.trangThai)
+                : (res.data.sanPham?.trangThai != null ? Number(res.data.sanPham.trangThai) : 1))
 
-          item.image = ''
+          const nextDiscontinued = (varStatus === 0 || prodStatus === 0)
+          if (Boolean(item.isDiscontinued) !== nextDiscontinued) {
+            item.isDiscontinued = nextDiscontinued
+            updated = true
+          }
 
-          updated = true
+          if (nextDiscontinued || freshStock <= 0) {
+            selectedItemIds.value = selectedItemIds.value.filter(id => id !== item.variantId)
+          } else if (item.quantity > freshStock) {
+            item.quantity = freshStock
+            updated = true
+          }
 
+          // Tự động đồng bộ đúng ảnh thật của biến thể từ CSDL
+          const realVariantImg = res.data.anhDaiDien || res.data.hinhAnh || ''
+          if (realVariantImg) {
+            if (item.image !== realVariantImg) {
+              item.image = realVariantImg
+              updated = true
+            }
+          } else if (item.image && (item.image.includes('unsplash') || item.image.includes('default_tshirt'))) {
+            item.image = ''
+            updated = true
+          }
+
+          const freshPrice = Number(res.data.giaBan != null ? res.data.giaBan : item.price)
+          const hasDiscount = Boolean(res.data.coGiamGia && res.data.giaSauGiam && Number(res.data.giaSauGiam) < freshPrice)
+          const freshDiscountPrice = hasDiscount ? Number(res.data.giaSauGiam) : freshPrice
+
+          if (item.price !== freshPrice || item.discountPrice !== freshDiscountPrice || Boolean(item.coGiamGia) !== hasDiscount) {
+            item.price = freshPrice
+            item.discountPrice = freshDiscountPrice
+            item.coGiamGia = hasDiscount
+            item.phanTramGiam = res.data.phanTramGiam != null ? Number(res.data.phanTramGiam) : 0
+            item.tenDotGiamGia = res.data.tenDotGiamGia || ''
+            updated = true
+          }
+
+          validItems.push(item)
         }
-
-
-
-        const freshPrice = Number(res.data.giaBan != null ? res.data.giaBan : item.price)
-
-        const hasDiscount = Boolean(res.data.coGiamGia && res.data.giaSauGiam && Number(res.data.giaSauGiam) < freshPrice)
-
-        const freshDiscountPrice = hasDiscount ? Number(res.data.giaSauGiam) : freshPrice
-
-
-
-        if (item.price !== freshPrice || item.discountPrice !== freshDiscountPrice || Boolean(item.coGiamGia) !== hasDiscount) {
-
-          item.price = freshPrice
-
-          item.discountPrice = freshDiscountPrice
-
-          item.coGiamGia = hasDiscount
-
-          item.phanTramGiam = res.data.phanTramGiam != null ? Number(res.data.phanTramGiam) : 0
-
-          item.tenDotGiamGia = res.data.tenDotGiamGia || ''
-
-          updated = true
-
+      } catch (err) {
+        if (err.response && err.response.status === 404) {
+          updated = true // Purge old DB invalid variant
+        } else {
+          validItems.push(item)
         }
-
-        if (false) {
-
-          // sync image done
-
-          updated = true
-
-        }
-
-        validItems.push(item)
-
       }
-
-    } catch (err) {
-
-      if (err.response && err.response.status === 404) {
-
-        updated = true // Purge old DB invalid variant
-
-      } else {
-
-        validItems.push(item)
-
-      }
-
     }
 
+    if (updated || validItems.length !== cartItems.value.length) {
+      cartItems.value = validItems
+      saveCart()
+    }
+  })().finally(() => {
+    cartStockSyncPromise = null
+  })
+
+  return cartStockSyncPromise
+}
+
+let voucherPollTimer = null
+let cartStockPollTimer = null
+
+const syncOnlineShipping = async () => {
+  invalidateShippingConfigCache()
+  await refreshOnlineShippingConfig({ forceRefresh: true })
+  await updateGhnShipping()
+}
+
+const onWindowFocusVouchers = () => {
+  syncOnlineShipping()
+  if (currentStep.value === 'cart') {
+    syncCartStock()
   }
+}
 
-
-
-  if (updated || validItems.length !== cartItems.value.length) {
-
-    cartItems.value = validItems
-
-    saveCart()
-
-
-
+const onVisibilityChangeCart = () => {
+  if (document.visibilityState === 'visible' && currentStep.value === 'cart') {
+    syncCartStock()
   }
-
-
-
-  // Giỏ hàng trống giữ nguyên, không tự động thêm sản phẩm mẫu
-
 }
 
 
@@ -3427,23 +3423,17 @@ onMounted(async () => {
     refreshOnlineShippingConfig({ forceRefresh: true })
   ])
 
-  const syncOnlineShipping = async () => {
-    invalidateShippingConfigCache()
-    await refreshOnlineShippingConfig({ forceRefresh: true })
-    await updateGhnShipping()
-  }
-
-  const onWindowFocusVouchers = () => {
-    syncOnlineShipping()
-    if (currentStep.value === 'cart') {
-      syncCartStock()
-    }
-  }
   window.addEventListener('focus', onWindowFocusVouchers)
+  document.addEventListener('visibilitychange', onVisibilityChangeCart)
   window.addEventListener('shipping-config-updated', syncOnlineShipping)
-  const voucherPollTimer = setInterval(() => {
+  voucherPollTimer = setInterval(() => {
     syncOnlineShipping()
   }, 15000)
+  cartStockPollTimer = setInterval(() => {
+    if (document.visibilityState === 'visible' && currentStep.value === 'cart') {
+      syncCartStock()
+    }
+  }, 5000)
 
   const allData = await loadAdministrativeData()
 
@@ -3463,6 +3453,17 @@ onMounted(async () => {
 
 onUnmounted(() => {
 
+  if (voucherPollTimer) {
+    clearInterval(voucherPollTimer)
+    voucherPollTimer = null
+  }
+  if (cartStockPollTimer) {
+    clearInterval(cartStockPollTimer)
+    cartStockPollTimer = null
+  }
+  window.removeEventListener('focus', onWindowFocusVouchers)
+  document.removeEventListener('visibilitychange', onVisibilityChangeCart)
+  window.removeEventListener('shipping-config-updated', syncOnlineShipping)
   stopVnpayTracking()
   stopPaymentPolling()
   stopMomoCountdown()
@@ -3676,13 +3677,15 @@ const formatDate = (dateStr) => {
 
               <div class="col-head col-prod">
 
-                <label class="custom-checkbox-label">
+                <label class="custom-checkbox-label" :class="{ 'is-disabled': selectableCartItems.length === 0 }">
 
                   <input
 
                       type="checkbox"
 
                       :checked="isAllSelected"
+
+                      :disabled="selectableCartItems.length === 0"
 
                       @change="toggleSelectAll"
 
@@ -3720,7 +3723,7 @@ const formatDate = (dateStr) => {
 
                   class="cart-item-table-row"
 
-                  :class="{ 'row-discontinued': item.isDiscontinued }"
+                  :class="{ 'row-discontinued': isItemUnavailable(item) }"
 
               >
 
@@ -3728,7 +3731,11 @@ const formatDate = (dateStr) => {
 
                 <div class="col-cell col-prod">
 
-                  <label class="custom-checkbox-label">
+                  <label
+                      class="custom-checkbox-label"
+                      :class="{ 'is-disabled': isItemUnavailable(item) }"
+                      :title="item.isDiscontinued ? 'Sản phẩm đã ngừng kinh doanh' : (isItemUnavailable(item) ? 'Sản phẩm đã hết hàng' : '')"
+                  >
 
                     <input
 
@@ -3738,7 +3745,7 @@ const formatDate = (dateStr) => {
 
                         v-model="selectedItemIds"
 
-                        :disabled="item.isDiscontinued || (item.maxStock != null && item.maxStock <= 0)"
+                        :disabled="isItemUnavailable(item)"
 
                     />
 
@@ -3790,7 +3797,9 @@ const formatDate = (dateStr) => {
 
                     <span v-if="item.isDiscontinued" class="badge-discontinued-tag">Ngừng kinh doanh</span>
 
-                    <span v-else class="prod-table-stock">{{ (item.maxStock != null && item.maxStock <= 0) ? 'Hết hàng' : `Còn lại: ${item.maxStock || 0}` }}</span>
+                    <span v-else-if="item.maxStock != null && Number(item.maxStock) <= 0" class="badge-discontinued-tag">Hết hàng</span>
+
+                    <span v-else class="prod-table-stock">Còn lại: {{ item.maxStock || 0 }}</span>
 
                   </div>
 
@@ -3856,7 +3865,7 @@ const formatDate = (dateStr) => {
 
                         class="qty-pill-btn"
 
-                        :disabled="item.isDiscontinued || item.quantity <= 1"
+                        :disabled="isItemUnavailable(item) || item.quantity <= 1"
 
                         @click="handleQtyChange(item.variantId, -1, item.quantity, item.maxStock)"
 
@@ -3868,7 +3877,7 @@ const formatDate = (dateStr) => {
                         :value="item.quantity"
                         min="1"
                         :max="item.maxStock != null ? item.maxStock : 99"
-                        :disabled="item.isDiscontinued"
+                        :disabled="isItemUnavailable(item)"
                         @input="handleQtyInput(item.variantId, $event, item.maxStock)"
                         @change="handleQtyBlur(item.variantId, $event, item.maxStock)"
                         @blur="handleQtyBlur(item.variantId, $event, item.maxStock)"
@@ -3881,7 +3890,7 @@ const formatDate = (dateStr) => {
 
                         class="qty-pill-btn"
 
-                        :disabled="item.isDiscontinued || (item.maxStock != null && item.quantity >= item.maxStock)"
+                        :disabled="isItemUnavailable(item) || (item.maxStock != null && item.quantity >= item.maxStock)"
 
                         @click="handleQtyChange(item.variantId, 1, item.quantity, item.maxStock)"
 
@@ -3997,7 +4006,7 @@ const formatDate = (dateStr) => {
 
                   class="btn-action-proceed"
 
-                  :disabled="selectedItemIds.length === 0"
+                  :disabled="activeCheckoutItems.length === 0"
 
                   @click="goToCheckoutStep"
 
@@ -6459,11 +6468,29 @@ const formatDate = (dateStr) => {
 
 }
 
+.custom-checkbox-label.is-disabled {
+
+  cursor: not-allowed;
+
+}
+
 
 
 .custom-checkbox-label input {
 
   display: none;
+
+}
+
+.custom-checkbox-label input:disabled + .custom-check-box {
+
+  background: #f1f5f9;
+
+  border-color: #cbd5e1;
+
+  opacity: 0.55;
+
+  cursor: not-allowed;
 
 }
 
