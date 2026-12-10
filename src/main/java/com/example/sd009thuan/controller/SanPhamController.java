@@ -33,8 +33,7 @@ public class SanPhamController {
     }
 
     /**
-     * Số lượng đã bán theo id sản phẩm (dùng cho trang khách hiển thị "Đã bán").
-     * Chỉ tính đơn đã được xác nhận trở lên (trạng thái >= 2) và không tính đơn đã hủy (6).
+     * Số lượng đã bán theo id sản phẩm (chỉ tính đơn đã hoàn thành: trạng thái = 5).
      */
     @GetMapping("/da-ban")
     public ResponseEntity<Map<Long, Long>> soLuongDaBan() {
@@ -42,6 +41,20 @@ public class SanPhamController {
         for (Object[] row : chiTietHoaDonRepository.sumSoldQuantityByProduct()) {
             if (row[0] instanceof Number productId && row[1] instanceof Number qty) {
                 result.put(productId.longValue(), qty.longValue());
+            }
+        }
+        return ResponseEntity.ok(result);
+    }
+
+    /**
+     * Số lượng đã bán theo id biến thể (chỉ tính đơn đã hoàn thành: trạng thái = 5).
+     */
+    @GetMapping("/da-ban-bien-the")
+    public ResponseEntity<Map<Long, Long>> soLuongDaBanTheoBienThe() {
+        Map<Long, Long> result = new java.util.HashMap<>();
+        for (Object[] row : chiTietHoaDonRepository.sumSoldQuantityByVariant()) {
+            if (row[0] instanceof Number variantId && row[1] instanceof Number qty) {
+                result.put(variantId.longValue(), qty.longValue());
             }
         }
         return ResponseEntity.ok(result);

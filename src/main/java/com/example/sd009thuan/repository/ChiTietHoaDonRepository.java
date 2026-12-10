@@ -28,12 +28,19 @@ public interface ChiTietHoaDonRepository extends JpaRepository<ChiTietHoaDon, Lo
            "WHERE c.idHoaDon.maHoaDon = :maHoaDon")
     List<ChiTietHoaDon> findByIdHoaDon_MaHoaDon(@Param("maHoaDon") String maHoaDon);
 
-    // Tổng số lượng đã bán theo sản phẩm: [idSanPham, tongSoLuong]
+    // Tổng số lượng đã bán theo sản phẩm (chỉ tính đơn đã hoàn thành: trangThai = 5): [idSanPham, tongSoLuong]
     @Query("SELECT ct.idSanPham.id, SUM(c.soLuong) FROM ChiTietHoaDon c " +
            "JOIN c.idChiTietSanPham ct JOIN c.idHoaDon h " +
-           "WHERE h.trangThai >= 2 AND h.trangThai <> 6 " +
+           "WHERE h.trangThai = 5 " +
            "GROUP BY ct.idSanPham.id")
     List<Object[]> sumSoldQuantityByProduct();
+
+    // Tổng số lượng đã bán theo từng biến thể (chỉ tính đơn đã hoàn thành: trangThai = 5): [idChiTietSanPham, tongSoLuong]
+    @Query("SELECT ct.id, SUM(c.soLuong) FROM ChiTietHoaDon c " +
+           "JOIN c.idChiTietSanPham ct JOIN c.idHoaDon h " +
+           "WHERE h.trangThai = 5 " +
+           "GROUP BY ct.id")
+    List<Object[]> sumSoldQuantityByVariant();
 
     @Query("SELECT c FROM ChiTietHoaDon c WHERE c.idHoaDon.id = :idHoaDon")
     List<ChiTietHoaDon> findByHoaDonIdSimple(@Param("idHoaDon") Long idHoaDon);

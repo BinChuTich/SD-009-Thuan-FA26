@@ -93,16 +93,22 @@ let cachedSalesMap = null
 
 let cacheTimestamp = 0
 
+let cachedVariantSalesMap = null
+
+let variantCacheTimestamp = 0
+
 const CACHE_TTL_MS = 30000 // 30s cache
 
 export function clearSalesMapCache() {
   cachedSalesMap = null
   cacheTimestamp = 0
+  cachedVariantSalesMap = null
+  variantCacheTimestamp = 0
 }
 
 /**
 
- * Lấy bản đồ số lượng đã bán (lượt mua) thực tế theo idSanPham
+ * Lấy bản đồ số lượng đã bán (lượt mua) thực tế theo idSanPham (chỉ tính đơn đã hoàn thành)
 
  */
 
@@ -124,99 +130,23 @@ export async function getProductSalesMap(forceRefresh = false) {
 
   try {
 
-    // 1. Thử lấy từ thống kê overview
+    const res = await api.get('/api/san-pham/da-ban', {
 
-    const resThongKe = await api.get('/api/thong-ke/overview', {
-
-      params: { fromDate: '2020-01-01', toDate: '2030-12-31' }
+      params: { _ts: Date.now() }
 
     })
 
-    if (resThongKe.data?.products && Array.isArray(resThongKe.data.products)) {
+    const data = res.data && typeof res.data === 'object' ? res.data : {}
 
-      resThongKe.data.products.forEach(p => {
+    Object.keys(data).forEach(id => {
 
-        if (p.id) {
-
-          map[p.id] = Number(p.soldCount || 0)
-
-        }
-
-      })
-
-    }
-
-  } catch (e) {
-
-    // Fallback qua hóa đơn
-
-  }
-
-
-
-  try {
-
-    // 2. Lấy thêm tất cả các hóa đơn không bị hủy (trangThai != 6) để tính số lượng bán thời gian thực
-
-    const resOrders = await api.get('/api/hoa-don')
-
-    const orders = Array.isArray(resOrders.data) ? resOrders.data : (resOrders.data?.value || [])
-
-    
-
-    // Đơn không bị hủy
-
-    const validOrders = orders.filter(h => h && h.trangThai !== 6 && h.id)
-
-    
-
-    // Lấy chi tiết các đơn hợp lệ song song
-
-    const detailPromises = validOrders.map(h => 
-
-      api.get(`/api/hoa-don/${h.id}/chi-tiet`)
-
-        .then(r => Array.isArray(r.data) ? r.data : (r.data?.value || []))
-
-        .catch(() => [])
-
-    )
-
-    const allDetailsList = await Promise.all(detailPromises)
-
-
-
-    // Tính tổng số lượng bán thực tế chính xác theo từng sản phẩm
-
-    const liveMap = {}
-
-    allDetailsList.flat().forEach(d => {
-
-      const spId = d?.idChiTietSanPham?.idSanPham?.id || d?.idSanPham
-
-      const qty = Number(d?.soLuong || 1)
-
-      if (spId) {
-
-        liveMap[spId] = (liveMap[spId] || 0) + qty
-
-      }
-
-    })
-
-
-
-    // Hợp nhất (lấy số lớn nhất giữa liveMap và thống kê để đảm bảo chính xác nhất)
-
-    Object.keys(liveMap).forEach(id => {
-
-      map[id] = Math.max(map[id] || 0, liveMap[id])
+      map[id] = Number(data[id] || 0)
 
     })
 
   } catch (e) {
 
-    console.warn('Lỗi tính lượt bán thực tế:', e)
+    console.warn('Lỗi tải lượt bán theo sản phẩm:', e)
 
   }
 
@@ -230,6 +160,60 @@ export async function getProductSalesMap(forceRefresh = false) {
 
 }
 
+/**
+
+ * Lấy bản đồ số lượng đã bán thực tế theo idChiTietSanPham (biến thể) (chỉ tính đơn đã hoàn thành)
+
+ */
+
+export async function getVariantSalesMap(forceRefresh = false) {
+
+  const now = Date.now()
+
+  if (!forceRefresh && cachedVariantSalesMap && (now - variantCacheTimestamp < CACHE_TTL_MS)) {
+
+    return cachedVariantSalesMap
+
+  }
+
+
+
+  const map = {}
+
+
+
+  try {
+
+    const res = await api.get('/api/san-pham/da-ban-bien-the', {
+
+      params: { _ts: Date.now() }
+
+    })
+
+    const data = res.data && typeof res.data === 'object' ? res.data : {}
+
+    Object.keys(data).forEach(id => {
+
+      map[id] = Number(data[id] || 0)
+
+    })
+
+  } catch (e) {
+
+    console.warn('Lỗi tải lượt bán theo biến thể:', e)
+
+  }
+
+
+
+  cachedVariantSalesMap = map
+
+  variantCacheTimestamp = Date.now()
+
+  return map
+
+}
+
 
 
 /**
@@ -238,21 +222,23 @@ export async function getProductSalesMap(forceRefresh = false) {
 
  */
 
-export async function attachSalesCountToProducts(products) {
+export async function attachSalesCountToProducts(products, forceRefresh = true) {
 
   if (!Array.isArray(products) || products.length === 0) return products
 
   try {
 
-    const salesMap = await getProductSalesMap()
+    const salesMap = await getProductSalesMap(forceRefresh)
 
     products.forEach(p => {
 
       if (p && p.id) {
 
-        p.daBan = salesMap[p.id] || 0
+        const count = Number(salesMap[p.id] ?? salesMap[String(p.id)] ?? 0)
 
-        p.soLuongDaBan = salesMap[p.id] || 0
+        p.daBan = count
+
+        p.soLuongDaBan = count
 
       }
 

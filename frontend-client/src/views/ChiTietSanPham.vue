@@ -10,7 +10,7 @@ import { formatCurrency } from '@/utils/dinhDang.js'
 
 import { addToCart, setCheckoutItems, cartItems, cartCount, saveCart, NEUTRAL_PRODUCT_PLACEHOLDER, resolveProductImageUrl } from '@/utils/luuTruGioHang.js'
 
-import { getProductById, MOCK_PRODUCTS_CATALOG, getProductSalesMap, attachSalesCountToProducts, getMergedProducts } from '@/utils/danhMucSanPham.js'
+import { getProductById, MOCK_PRODUCTS_CATALOG, getProductSalesMap, getVariantSalesMap, attachSalesCountToProducts, getMergedProducts } from '@/utils/danhMucSanPham.js'
 
 import ThuVienHinhAnh from '@/components/ChiTietSanPham/ThuVienHinhAnh.vue'
 
@@ -121,13 +121,32 @@ const loadProductData = async (id, { silent = false } = {}) => {
 
     try {
 
-      const salesMap = await getProductSalesMap(true)
+      const [salesMap, variantSalesMap] = await Promise.all([
+        getProductSalesMap(true),
+        getVariantSalesMap(true)
+      ])
 
       if (prodData && prodData.id) {
 
-        prodData.daBan = salesMap[prodData.id] || 0
+        const prodSold = Number(salesMap[prodData.id] ?? salesMap[String(prodData.id)] ?? 0)
 
-        prodData.soLuongDaBan = salesMap[prodData.id] || 0
+        prodData.daBan = prodSold
+
+        prodData.soLuongDaBan = prodSold
+
+      }
+
+      if (Array.isArray(varData)) {
+
+        varData.forEach(v => {
+
+          if (v && v.id != null) {
+
+            v.daBan = Number(variantSalesMap[v.id] ?? variantSalesMap[String(v.id)] ?? 0)
+
+          }
+
+        })
 
       }
 
@@ -514,6 +533,10 @@ const currentVariantInCart = computed(() => {
 
 const quantityAlreadyInCart = computed(() => Number(currentVariantInCart.value?.quantity || 0))
 const remainingCanAdd = computed(() => Math.max(0, Number(currentStock.value || 0) - quantityAlreadyInCart.value))
+const currentVariantSoldCount = computed(() => {
+  if (!currentVariant.value) return 0
+  return Number(currentVariant.value.daBan || 0)
+})
 
 
 
@@ -1278,6 +1301,14 @@ onUnmounted(() => {
               <span class="sep">|</span>
 
               <span class="sold-stat-highlight">Đã bán: <strong>{{ product?.daBan || product?.soLuongDaBan || 0 }}</strong></span>
+
+              <template v-if="currentVariant">
+
+                <span class="sep">|</span>
+
+                <span class="sold-stat-highlight">Phân loại này đã bán: <strong>{{ currentVariantSoldCount }}</strong></span>
+
+              </template>
 
             </div>
 
