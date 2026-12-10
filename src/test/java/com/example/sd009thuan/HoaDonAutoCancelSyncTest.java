@@ -12,8 +12,10 @@ import com.example.sd009thuan.repository.LichSuHoaDonRepository;
 import com.example.sd009thuan.repository.NhanVienRepository;
 import com.example.sd009thuan.repository.PhieuGiamGiaRepository;
 import com.example.sd009thuan.repository.PhuongThucThanhToanRepository;
+import com.example.sd009thuan.service.EmailService;
 import com.example.sd009thuan.service.HoaDonService;
 import org.junit.jupiter.api.Test;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -24,6 +26,9 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.contains;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -33,14 +38,15 @@ class HoaDonAutoCancelSyncTest {
 
     private HoaDonService createService(
             HoaDonRepository hoaDonRepo,
-            LichSuHoaDonRepository lichSuRepo
+            LichSuHoaDonRepository lichSuRepo,
+            EmailService emailService
     ) {
         ChiTietHoaDonRepository cthdRepo = mock(ChiTietHoaDonRepository.class);
         when(cthdRepo.findByIdHoaDon_Id(any())).thenReturn(List.of());
         HinhThucThanhToanRepository htttRepo = mock(HinhThucThanhToanRepository.class);
         when(htttRepo.findByIdHoaDon_Id(any())).thenReturn(List.of());
 
-        return new HoaDonService(
+        HoaDonService service = new HoaDonService(
                 hoaDonRepo,
                 cthdRepo,
                 lichSuRepo,
@@ -52,12 +58,15 @@ class HoaDonAutoCancelSyncTest {
                 mock(NhanVienRepository.class),
                 mock(HinhAnhRepository.class)
         );
+        ReflectionTestUtils.setField(service, "emailService", emailService);
+        return service;
     }
 
     @Test
     void getAllAutoCancelsExpiredUnpaidOnlineTransferOrderImmediately() {
         HoaDonRepository hoaDonRepo = mock(HoaDonRepository.class);
         LichSuHoaDonRepository lichSuRepo = mock(LichSuHoaDonRepository.class);
+        EmailService emailService = mock(EmailService.class);
 
         HoaDon expiredOnline = new HoaDon();
         expiredOnline.setId(12L);
@@ -66,7 +75,7 @@ class HoaDonAutoCancelSyncTest {
         expiredOnline.setTrangThai(1);
         expiredOnline.setTrangThaiThanhToan(0);
         expiredOnline.setNgayTao(Instant.now().minus(6, ChronoUnit.MINUTES));
-        expiredOnline.setGhiChu("Đơn đặt hàng online qua website [Phương thức: MOMO]");
+        expiredOnline.setGhiChu("Đơn đặt hàng online qua website [Phương thức: MOMO] [EMAIL: khach@example.com]");
 
         when(hoaDonRepo.findAll()).thenReturn(List.of(expiredOnline));
         when(hoaDonRepo.findAllWithForeignKeysOldestFirst()).thenReturn(List.of(expiredOnline));
@@ -74,19 +83,23 @@ class HoaDonAutoCancelSyncTest {
         when(hoaDonRepo.save(any(HoaDon.class))).thenAnswer(inv -> inv.getArgument(0));
         when(lichSuRepo.save(any(LichSuHoaDon.class))).thenAnswer(inv -> inv.getArgument(0));
 
-        HoaDonService service = createService(hoaDonRepo, lichSuRepo);
+        HoaDonService service = createService(hoaDonRepo, lichSuRepo, emailService);
         List<HoaDon> result = service.getAll();
 
         assertEquals(1, result.size());
         assertEquals(6, result.get(0).getTrangThai());
         assertTrue(result.get(0).getGhiChu().contains("Hệ thống tự động hủy đơn do quá hạn thanh toán online (5 phút)"));
         verify(lichSuRepo, times(1)).save(any(LichSuHoaDon.class));
+        verify(emailService, times(1)).sendOrderAutoCancelledEmail(
+                any(HoaDon.class), anyList(), eq("khach@example.com"), contains("5 phút")
+        );
     }
 
     @Test
     void cancelSingleVnPayOrderSkipsDuplicateLogWhenDbAlreadyCancelled() {
         HoaDonRepository hoaDonRepo = mock(HoaDonRepository.class);
         LichSuHoaDonRepository lichSuRepo = mock(LichSuHoaDonRepository.class);
+        EmailService emailService = mock(EmailService.class);
 
         HoaDon staleInstance = new HoaDon();
         staleInstance.setId(99L);
@@ -95,7 +108,7 @@ class HoaDonAutoCancelSyncTest {
         staleInstance.setTrangThai(1);
         staleInstance.setTrangThaiThanhToan(0);
         staleInstance.setNgayTao(Instant.now().minus(7, ChronoUnit.MINUTES));
-        staleInstance.setGhiChu("[Phương thức: VNPAY]");
+        staleInstance.setGhiChu("[Phương thức: VNPAY] [EMAIL: dup@example.com]");
 
         HoaDon dbState = new HoaDon();
         dbState.setId(99L);
@@ -104,7 +117,7 @@ class HoaDonAutoCancelSyncTest {
         dbState.setTrangThai(1);
         dbState.setTrangThaiThanhToan(0);
         dbState.setNgayTao(staleInstance.getNgayTao());
-        dbState.setGhiChu("[Phương thức: VNPAY]");
+        dbState.setGhiChu("[Phương thức: VNPAY] [EMAIL: dup@example.com]");
 
         AtomicInteger calls = new AtomicInteger(0);
         when(hoaDonRepo.findById(99L)).thenAnswer(inv -> {
@@ -123,7 +136,7 @@ class HoaDonAutoCancelSyncTest {
         });
         when(lichSuRepo.save(any(LichSuHoaDon.class))).thenAnswer(inv -> inv.getArgument(0));
 
-        HoaDonService service = createService(hoaDonRepo, lichSuRepo);
+        HoaDonService service = createService(hoaDonRepo, lichSuRepo, emailService);
         String reason = "Hệ thống tự động hủy đơn do quá hạn thanh toán online (5 phút)";
 
         HoaDon firstRef = new HoaDon();
@@ -132,7 +145,7 @@ class HoaDonAutoCancelSyncTest {
         firstRef.setLoaiDon(2);
         firstRef.setTrangThai(1);
         firstRef.setTrangThaiThanhToan(0);
-        firstRef.setGhiChu("[Phương thức: VNPAY]");
+        firstRef.setGhiChu("[Phương thức: VNPAY] [EMAIL: dup@example.com]");
 
         service.cancelSingleVnPayOrder(firstRef, reason);
         service.cancelSingleVnPayOrder(staleInstance, reason);
@@ -140,5 +153,8 @@ class HoaDonAutoCancelSyncTest {
         assertEquals(6, firstRef.getTrangThai());
         assertEquals(6, staleInstance.getTrangThai());
         verify(lichSuRepo, times(1)).save(any(LichSuHoaDon.class));
+        verify(emailService, times(1)).sendOrderAutoCancelledEmail(
+                any(HoaDon.class), anyList(), eq("dup@example.com"), contains("5 phút")
+        );
     }
 }

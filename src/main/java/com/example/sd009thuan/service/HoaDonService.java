@@ -1807,6 +1807,10 @@ public class HoaDonService {
 
     @Transactional
     public void cancelSingleVnPayOrder(HoaDon hd, String cancelReason) {
+        boolean didCancel = false;
+        String recipientEmail = null;
+        List<ChiTietHoaDon> emailItems = java.util.Collections.emptyList();
+
         synchronized (autoCancelLock) {
             if (hd == null || Integer.valueOf(6).equals(hd.getTrangThai())) {
                 return;
@@ -1923,7 +1927,35 @@ public class HoaDonService {
 
             }
 
+            didCancel = true;
+            recipientEmail = hd.getEmail();
+            if (recipientEmail == null || recipientEmail.trim().isEmpty()) {
+                recipientEmail = hd.getEmailKhachHang();
+            }
+            if (recipientEmail != null && recipientEmail.contains("@") && emailService != null) {
+                try {
+                    List<ChiTietHoaDon> loaded = hd.getId() != null ? getChiTietByHoaDonId(hd.getId()) : null;
+                    if (loaded != null && !loaded.isEmpty()) {
+                        emailItems = loaded;
+                    } else if (hd.getChiTietHoaDons() != null && !hd.getChiTietHoaDons().isEmpty()) {
+                        emailItems = new java.util.ArrayList<>(hd.getChiTietHoaDons());
+                    }
+                    hd.getTenKhachHangHienThi();
+                    hd.getSoDienThoaiHienThi();
+                    hd.getPhuongThucThanhToan();
+                    syncInvoiceTotals(hd);
+                } catch (Exception ignored) {}
+            }
+
             System.out.println("==> [ONLINE PAYMENT AUTO CANCEL] Đã tự động hủy đơn hàng #" + hd.getMaHoaDon() + " do quá hạn 5 phút chưa thanh toán");
+        }
+
+        if (didCancel && recipientEmail != null && recipientEmail.contains("@") && emailService != null) {
+            try {
+                emailService.sendOrderAutoCancelledEmail(hd, emailItems, recipientEmail.trim(), cancelReason);
+            } catch (Exception ex) {
+                System.err.println("Lỗi gửi email thông báo tự động hủy đơn quá hạn #" + hd.getMaHoaDon() + ": " + ex.getMessage());
+            }
         }
     }
 
