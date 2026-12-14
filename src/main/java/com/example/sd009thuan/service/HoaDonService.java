@@ -689,7 +689,7 @@ public class HoaDonService {
 
 
 
-            list = hoaDonRepository.findAllWithForeignKeysOldestFirst();
+            list = hoaDonRepository.findAllWithForeignKeysNewestFirst();
 
 
 
@@ -697,7 +697,14 @@ public class HoaDonService {
 
 
 
-            list = hoaDonRepository.findAll();
+            list = hoaDonRepository.findAll().stream()
+                    .sorted(java.util.Comparator.comparing(
+                                    HoaDon::getNgayTao,
+                                    java.util.Comparator.nullsLast(java.util.Comparator.reverseOrder()))
+                            .thenComparing(
+                                    HoaDon::getId,
+                                    java.util.Comparator.nullsLast(java.util.Comparator.reverseOrder())))
+                    .toList();
 
 
 

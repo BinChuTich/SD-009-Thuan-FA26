@@ -78,7 +78,7 @@ class HoaDonAutoCancelSyncTest {
         expiredOnline.setGhiChu("Đơn đặt hàng online qua website [Phương thức: MOMO] [EMAIL: khach@example.com]");
 
         when(hoaDonRepo.findAll()).thenReturn(List.of(expiredOnline));
-        when(hoaDonRepo.findAllWithForeignKeysOldestFirst()).thenReturn(List.of(expiredOnline));
+        when(hoaDonRepo.findAllWithForeignKeysNewestFirst()).thenReturn(List.of(expiredOnline));
         when(hoaDonRepo.findById(12L)).thenReturn(Optional.of(expiredOnline));
         when(hoaDonRepo.save(any(HoaDon.class))).thenAnswer(inv -> inv.getArgument(0));
         when(lichSuRepo.save(any(LichSuHoaDon.class))).thenAnswer(inv -> inv.getArgument(0));
@@ -156,5 +156,57 @@ class HoaDonAutoCancelSyncTest {
         verify(emailService, times(1)).sendOrderAutoCancelledEmail(
                 any(HoaDon.class), anyList(), eq("dup@example.com"), contains("5 phút")
         );
+    }
+
+    @Test
+    void getAllUsesNewestFirstQueryAndSortsFallbackNewestFirst() {
+        HoaDonRepository hoaDonRepo = mock(HoaDonRepository.class);
+        LichSuHoaDonRepository lichSuRepo = mock(LichSuHoaDonRepository.class);
+        EmailService emailService = mock(EmailService.class);
+
+        Instant now = Instant.now();
+
+        HoaDon older = new HoaDon();
+        older.setId(1L);
+        older.setMaHoaDon("HD001");
+        older.setLoaiDon(1);
+        older.setTrangThai(5);
+        older.setNgayTao(now.minus(2, ChronoUnit.HOURS));
+
+        HoaDon newer = new HoaDon();
+        newer.setId(2L);
+        newer.setMaHoaDon("HD002");
+        newer.setLoaiDon(1);
+        newer.setTrangThai(5);
+        newer.setNgayTao(now.minus(1, ChronoUnit.HOURS));
+
+        HoaDon tieSameTimeHigherId = new HoaDon();
+        tieSameTimeHigherId.setId(3L);
+        tieSameTimeHigherId.setMaHoaDon("HD003");
+        tieSameTimeHigherId.setLoaiDon(1);
+        tieSameTimeHigherId.setTrangThai(5);
+        tieSameTimeHigherId.setNgayTao(newer.getNgayTao());
+
+        when(hoaDonRepo.findAllWithForeignKeysNewestFirst())
+                .thenReturn(List.of(tieSameTimeHigherId, newer, older));
+
+        HoaDonService service = createService(hoaDonRepo, lichSuRepo, emailService);
+        List<HoaDon> primaryResult = service.getAll();
+
+        verify(hoaDonRepo, times(1)).findAllWithForeignKeysNewestFirst();
+        assertEquals(List.of("HD003", "HD002", "HD001"),
+                primaryResult.stream().map(HoaDon::getMaHoaDon).toList());
+
+        HoaDonRepository fallbackRepo = mock(HoaDonRepository.class);
+        when(fallbackRepo.findAllWithForeignKeysNewestFirst())
+                .thenThrow(new RuntimeException("Simulated query failure"));
+        when(fallbackRepo.findAll())
+                .thenReturn(List.of(older, newer, tieSameTimeHigherId));
+
+        HoaDonService fallbackService = createService(fallbackRepo, lichSuRepo, emailService);
+        List<HoaDon> fallbackResult = fallbackService.getAll();
+
+        assertEquals(List.of("HD003", "HD002", "HD001"),
+                fallbackResult.stream().map(HoaDon::getMaHoaDon).toList());
     }
 }

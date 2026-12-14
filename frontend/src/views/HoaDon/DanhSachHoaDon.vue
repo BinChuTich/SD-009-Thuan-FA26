@@ -342,6 +342,15 @@ const isWaitingInvoice = (item) => {
   return isStoreWaiting || isWaitingNote
 }
 
+const compareNewestFirst = (a, b) => {
+  const timeA = a?.rawDate ? new Date(a.rawDate).getTime() : 0
+  const timeB = b?.rawDate ? new Date(b.rawDate).getTime() : 0
+  const safeTimeA = Number.isFinite(timeA) ? timeA : 0
+  const safeTimeB = Number.isFinite(timeB) ? timeB : 0
+  if (safeTimeB !== safeTimeA) return safeTimeB - safeTimeA
+  return (Number(b?.id) || 0) - (Number(a?.id) || 0)
+}
+
 const loadHoaDon = async ({ silent = false } = {}) => {
   try {
     if (!silent) {
@@ -569,7 +578,7 @@ const loadHoaDon = async ({ silent = false } = {}) => {
     })
 
     const resolvedInvoices = await Promise.all(invoicePromises)
-    invoiceList.value = resolvedInvoices.filter(Boolean)
+    invoiceList.value = resolvedInvoices.filter(Boolean).sort(compareNewestFirst)
 
     if (!silent) {
       currentPage.value = 1
@@ -649,7 +658,7 @@ const filteredInvoiceList = computed(() => {
     }
 
     return true
-  })
+  }).sort(compareNewestFirst)
 })
 
 const totalPages = computed(() => {
