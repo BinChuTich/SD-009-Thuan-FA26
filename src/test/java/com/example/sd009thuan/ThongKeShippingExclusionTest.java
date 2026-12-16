@@ -147,4 +147,78 @@ class ThongKeShippingExclusionTest {
         assertEquals(new BigDecimal("30000"),
                 overview.getInvoices().stream().filter(i -> "HD001".equals(i.getMaHoaDon())).findFirst().orElseThrow().getPhiVanChuyen());
     }
+
+    @Test
+    void confirmedUnpaidGoesToExpectedAndPaidPendingGoesToActualWithoutDoubleCounting() {
+        HoaDonRepository hoaDonRepo = mock(HoaDonRepository.class);
+        ChiTietHoaDonRepository cthdRepo = mock(ChiTietHoaDonRepository.class);
+        HinhThucThanhToanRepository htttRepo = mock(HinhThucThanhToanRepository.class);
+        SanPhamRepository spRepo = mock(SanPhamRepository.class);
+        ChiTietSanPhamRepository ctspRepo = mock(ChiTietSanPhamRepository.class);
+        HinhAnhRepository haRepo = mock(HinhAnhRepository.class);
+        ThuongHieuRepository thRepo = mock(ThuongHieuRepository.class);
+        NhanVienRepository nvRepo = mock(NhanVienRepository.class);
+        EmailService emailService = mock(EmailService.class);
+
+        ThongKeServiceImpl service = new ThongKeServiceImpl(
+                hoaDonRepo, cthdRepo, htttRepo, spRepo, ctspRepo, haRepo, thRepo, nvRepo, emailService
+        );
+
+        // 1. Đơn online đã xác nhận nhưng chưa thanh toán (VD: HD017, 180.000đ) -> Doanh thu dự kiến
+        HoaDon confirmedUnpaid = new HoaDon();
+        confirmedUnpaid.setId(17L);
+        confirmedUnpaid.setMaHoaDon("HD017");
+        confirmedUnpaid.setLoaiDon(2);
+        confirmedUnpaid.setTrangThai(2);
+        confirmedUnpaid.setTrangThaiThanhToan(0);
+        confirmedUnpaid.setNgayTao(Instant.now());
+        confirmedUnpaid.setTongTien(new BigDecimal("180000"));
+        confirmedUnpaid.setPhiVanChuyen(BigDecimal.ZERO);
+        confirmedUnpaid.setTienSauGiamGia(new BigDecimal("180000"));
+
+        LocalDate today = LocalDate.now();
+        when(hoaDonRepo.findByNgayTaoBetween(any(), any())).thenReturn(List.of(confirmedUnpaid));
+        when(cthdRepo.findByHoaDonIds(anyList())).thenReturn(Collections.emptyList());
+        when(htttRepo.findByHoaDonIds(anyList())).thenReturn(Collections.emptyList());
+        when(ctspRepo.findAllWithProductDetails()).thenReturn(Collections.emptyList());
+        when(spRepo.findAll()).thenReturn(Collections.emptyList());
+
+        ThongKeOverviewDTO onlyConfirmedUnpaid = service.getOverview(today, today, "day", null, null);
+        assertEquals(new BigDecimal("180000"), onlyConfirmedUnpaid.getKpi().getExpectedRevenue());
+        assertEquals(1L, onlyConfirmedUnpaid.getKpi().getExpectedOrders());
+        assertEquals(BigDecimal.ZERO, onlyConfirmedUnpaid.getKpi().getTotalRevenue());
+        assertEquals(1L, onlyConfirmedUnpaid.getKpi().getTotalOrders());
+
+        // 2. Đơn online chờ xác nhận nhưng đã thanh toán (200k + 30k ship) -> Doanh thu thực tế 200k
+        HoaDon paidPending = new HoaDon();
+        paidPending.setId(18L);
+        paidPending.setMaHoaDon("HD018");
+        paidPending.setLoaiDon(2);
+        paidPending.setTrangThai(1);
+        paidPending.setTrangThaiThanhToan(1);
+        paidPending.setNgayTao(Instant.now());
+        paidPending.setTongTien(new BigDecimal("200000"));
+        paidPending.setPhiVanChuyen(new BigDecimal("30000"));
+        paidPending.setTienSauGiamGia(new BigDecimal("230000"));
+
+        // 3. Đơn đã hủy -> loại trừ khỏi cả thực tế và dự kiến
+        HoaDon cancelled = new HoaDon();
+        cancelled.setId(19L);
+        cancelled.setMaHoaDon("HD019");
+        cancelled.setLoaiDon(2);
+        cancelled.setTrangThai(6);
+        cancelled.setTrangThaiThanhToan(0);
+        cancelled.setNgayTao(Instant.now());
+        cancelled.setTongTien(new BigDecimal("500000"));
+        cancelled.setPhiVanChuyen(BigDecimal.ZERO);
+        cancelled.setTienSauGiamGia(new BigDecimal("500000"));
+
+        when(hoaDonRepo.findByNgayTaoBetween(any(), any())).thenReturn(List.of(confirmedUnpaid, paidPending, cancelled));
+
+        ThongKeOverviewDTO combined = service.getOverview(today, today, "day", null, null);
+        assertEquals(new BigDecimal("200000"), combined.getKpi().getTotalRevenue());
+        assertEquals(new BigDecimal("180000"), combined.getKpi().getExpectedRevenue());
+        assertEquals(1L, combined.getKpi().getExpectedOrders());
+        assertEquals(3L, combined.getKpi().getTotalOrders());
+    }
 }

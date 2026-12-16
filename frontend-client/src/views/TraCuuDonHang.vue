@@ -69,11 +69,6 @@ const handleOrderInfoUpdated = (updatedOrder) => {
     loadOrderDetails(order.value.maHoaDon)
     loadOrderLogs(order.value.maHoaDon)
   }
-  triggerSuccess()
-}
-
-const triggerSuccess = () => {
-  showAppToast('Cập nhật thông tin nhận hàng thành công!', 'success')
 }
 
 const loadOrderDetails = async (maHoaDon) => {
@@ -98,7 +93,8 @@ const loadOrderLogs = async (maHoaDon) => {
   }
 }
 
-const handleSearch = async () => {
+const handleSearch = async (options = {}) => {
+  const silent = Boolean(options && typeof options === 'object' && options.silent === true)
   errorMsg.value = ''
   order.value = null
   orderItems.value = []
@@ -140,7 +136,9 @@ const handleSearch = async () => {
         loadOrderDetails(foundOrder.maHoaDon),
         loadOrderLogs(foundOrder.maHoaDon)
       ])
-      triggerSuccess()
+      if (!silent) {
+        showAppToast(`Đã tìm thấy đơn hàng #${foundOrder.maHoaDon}!`, 'success')
+      }
     } else {
       errorMsg.value = `Không tìm thấy đơn hàng nào với thông tin bạn cung cấp. Vui lòng kiểm tra lại!`
     }
@@ -288,7 +286,7 @@ const updateCountdown = async () => {
     try {
       await api.post(`/api/hoa-don/code/${order.value.maHoaDon}/cancel-expired-vnpay`)
       order.value.trangThai = 6
-      await handleSearch()
+      await handleSearch({ silent: true })
     } catch (e) {
       console.warn('Auto cancel error:', e)
     } finally {
@@ -330,7 +328,7 @@ const handleQrPaid = async (payment) => {
   onlineQrPayment.value = null
   if (order.value) order.value.trangThaiThanhToan = 1
   await showAppAlert(`Thanh toán ${payment.provider === 'MOMO' ? 'MoMo' : 'VietQR'} thành công!`, 'Thanh toán', 'success')
-  await handleSearch()
+  await handleSearch({ silent: true })
 }
 
 const isVnPay = (o) => {
@@ -515,11 +513,6 @@ onMounted(() => {
   timerInterval = setInterval(updateCountdown, 1000)
   window.addEventListener('focus', refreshTrackingSilently)
   document.addEventListener('visibilitychange', onVisibilityChange)
-  if (route.query.ma || route.query.code || route.query.sdt || route.query.phone) {
-    if (route.query.ma || route.query.code) searchCode.value = route.query.ma || route.query.code
-    if (route.query.sdt || route.query.phone) searchPhone.value = route.query.sdt || route.query.phone
-    handleSearch()
-  }
 })
 onUnmounted(() => {
   if (autoRefreshTimer) clearInterval(autoRefreshTimer)

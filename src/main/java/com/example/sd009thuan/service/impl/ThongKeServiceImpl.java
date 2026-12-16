@@ -105,7 +105,7 @@ public class ThongKeServiceImpl implements ThongKeService {
         // 2. Tính toán Donut Trạng thái đơn hàng (Đã hủy, Hoàn thành, Đang xử lý)
         OrderStatusDonutDTO orderStatusDonut = buildOrderStatusDonut(allInvoices);
 
-        // 3. Lọc các hóa đơn hợp lệ ghi nhận doanh thu: Hoàn thành (5) hoặc Đã thanh toán (trangThaiThanhToan = 1) và Không bị hủy (trangThai != 6)
+        // 3. Lọc các hóa đơn hợp lệ ghi nhận doanh thu thực tế: Hoàn thành (5) hoặc Đã thanh toán (trangThaiThanhToan = 1) và Không bị hủy (trangThai != 6)
         List<HoaDon> validInvoices = allInvoices.stream()
                 .filter(h -> (Integer.valueOf(5).equals(h.getTrangThai()) || Integer.valueOf(1).equals(h.getTrangThaiThanhToan()))
                         && !Integer.valueOf(6).equals(h.getTrangThai()))
@@ -113,22 +113,39 @@ public class ThongKeServiceImpl implements ThongKeService {
 
         List<Long> validInvoiceIds = validInvoices.stream().map(HoaDon::getId).toList();
 
-        // 4. Lấy chi tiết hóa đơn và hình thức thanh toán của các hóa đơn hợp lệ
+        // 3b. Lọc các hóa đơn dự kiến: Đang xử lý (chờ xác nhận, đã xác nhận, chờ vận chuyển, đang giao: 1..4) và chưa thanh toán
+        List<HoaDon> expectedInvoices = allInvoices.stream()
+                .filter(h -> !Integer.valueOf(5).equals(h.getTrangThai())
+                        && !Integer.valueOf(6).equals(h.getTrangThai())
+                        && (h.getTrangThaiThanhToan() == null || !Integer.valueOf(1).equals(h.getTrangThaiThanhToan())))
+                .toList();
+
+        List<Long> expectedInvoiceIds = expectedInvoices.stream().map(HoaDon::getId).toList();
+
+        // 4. Lấy chi tiết hóa đơn và hình thức thanh toán của các hóa đơn hợp lệ và hóa đơn dự kiến
         List<ChiTietHoaDon> validDetails = validInvoiceIds.isEmpty() ? Collections.emptyList()
                 : chiTietHoaDonRepository.findByHoaDonIds(validInvoiceIds);
 
-        List<HinhThucThanhToan> validPayments = validInvoiceIds.isEmpty() ? Collections.emptyList()
-                : hinhThucThanhToanRepository.findByHoaDonIds(validInvoiceIds);
+        List<ChiTietHoaDon> expectedDetails = expectedInvoiceIds.isEmpty() ? Collections.emptyList()
+                : chiTietHoaDonRepository.findByHoaDonIds(expectedInvoiceIds);
 
-        Map<Long, List<HinhThucThanhToan>> paymentsByInvoice = validPayments.stream()
+        List<Long> allInvoiceIds = allInvoices.stream()
+                .map(HoaDon::getId)
+                .filter(Objects::nonNull)
+                .toList();
+        List<HinhThucThanhToan> allPayments = allInvoiceIds.isEmpty() ? Collections.emptyList()
+                : hinhThucThanhToanRepository.findByHoaDonIds(allInvoiceIds);
+
+        Map<Long, List<HinhThucThanhToan>> paymentsByInvoice = allPayments.stream()
                 .filter(p -> p.getIdHoaDon() != null)
                 .collect(Collectors.groupingBy(p -> p.getIdHoaDon().getId()));
 
         // Lọc theo Thương hiệu & Tìm sản phẩm nếu có
         List<ChiTietHoaDon> filteredDetails = filterDetails(validDetails, brandId, productKeyword);
+        List<ChiTietHoaDon> filteredExpectedDetails = filterDetails(expectedDetails, brandId, productKeyword);
 
-        // 5. Tính toán 6 Thẻ KPI tổng quan
-        KpiDTO kpi = calculateKpis(validInvoices, filteredDetails, paymentsByInvoice, brandId, productKeyword);
+        // 5. Tính toán các Thẻ KPI tổng quan
+        KpiDTO kpi = calculateKpis(validInvoices, filteredDetails, paymentsByInvoice, brandId, productKeyword, expectedInvoices, filteredExpectedDetails);
         kpi.setTotalOrders(allInvoices.size());
         kpi.setCompletedOrders(orderStatusDonut.getCompleted());
         kpi.setCancelledOrders(orderStatusDonut.getCancelled());
@@ -149,10 +166,17 @@ public class ThongKeServiceImpl implements ThongKeService {
         // 10. Danh sách hóa đơn trong kỳ thống kê (Đồng bộ theo bộ lọc)
         List<HoaDon> displayedInvoices = allInvoices;
         if (brandId != null || (productKeyword != null && !productKeyword.isBlank())) {
-            Set<Long> matchedInvoiceIds = filteredDetails.stream()
-                    .filter(d -> d.getIdHoaDon() != null)
-                    .map(d -> d.getIdHoaDon().getId())
-                    .collect(Collectors.toSet());
+            Set<Long> matchedInvoiceIds = new HashSet<>();
+            for (ChiTietHoaDon d : filteredDetails) {
+                if (d.getIdHoaDon() != null && d.getIdHoaDon().getId() != null) {
+                    matchedInvoiceIds.add(d.getIdHoaDon().getId());
+                }
+            }
+            for (ChiTietHoaDon d : filteredExpectedDetails) {
+                if (d.getIdHoaDon() != null && d.getIdHoaDon().getId() != null) {
+                    matchedInvoiceIds.add(d.getIdHoaDon().getId());
+                }
+            }
             displayedInvoices = allInvoices.stream()
                     .filter(h -> matchedInvoiceIds.contains(h.getId()))
                     .toList();
@@ -185,13 +209,6 @@ private List<InvoiceStatDTO> buildInvoiceStats(List<HoaDon> invoices, Map<Long, 
             dto.setNgayTao(h.getNgayTao());
             dto.setTenKhachHang(h.getTenKhachHang() != null ? h.getTenKhachHang() : "Khách lẻ");
             dto.setSoDienThoaiKhachHang(h.getSoDienThoaiKhachHang());
-            String staff = "Nhân viên";
-            if (h.getIdNhanVien() != null && h.getIdNhanVien().getTenNhanVien() != null) {
-                staff = h.getIdNhanVien().getTenNhanVien();
-            } else if (h.getNguoiTao() != null && !h.getNguoiTao().isEmpty()) {
-                staff = h.getNguoiTao();
-            }
-            dto.setTenNhanVien(staff);
             int ld = 1;
             if (Integer.valueOf(2).equals(h.getLoaiDon())) {
                 ld = 2;
@@ -202,31 +219,62 @@ private List<InvoiceStatDTO> buildInvoiceStats(List<HoaDon> invoices, Map<Long, 
                 }
             }
             dto.setLoaiDon(ld);
+            String staff = null;
+            // Đơn online chờ xác nhận chưa có nhân viên xử lý, không được gán người tạo/khách hàng vào cột nhân viên.
+            if (!(ld == 2 && Integer.valueOf(1).equals(h.getTrangThai()))) {
+                if (h.getIdNhanVien() != null && h.getIdNhanVien().getTenNhanVien() != null) {
+                    staff = h.getIdNhanVien().getTenNhanVien();
+                } else if (ld == 1 && h.getNguoiTao() != null && !h.getNguoiTao().isBlank()) {
+                    staff = h.getNguoiTao();
+                }
+            }
+            dto.setTenNhanVien(staff);
             dto.setGhiChu(h.getGhiChu());
             dto.setTongTien(h.getTongTien() != null ? h.getTongTien() : BigDecimal.ZERO);
             dto.setTienSauGiamGia(h.getTienSauGiamGia() != null ? h.getTienSauGiamGia() : dto.getTongTien());
+            dto.setPhiVanChuyen(h.getPhiVanChuyen() != null ? h.getPhiVanChuyen() : BigDecimal.ZERO);
+            dto.setDoanhThuThuan(calculateInvoiceNetRevenue(h));
             dto.setTrangThai(h.getTrangThai() != null ? h.getTrangThai() : 1);
             dto.setTrangThaiThanhToan(h.getTrangThaiThanhToan() != null ? h.getTrangThaiThanhToan() : 0);
 
             List<HinhThucThanhToan> pays = paymentsByInvoice != null ? paymentsByInvoice.get(h.getId()) : null;
+            String note = h.getGhiChu() != null ? h.getGhiChu().toLowerCase() : "";
+            boolean isOnlineOrder = Integer.valueOf(2).equals(h.getLoaiDon())
+                    || note.contains("online") || note.contains("website") || note.contains("ghn") || note.contains("giao hàng nhanh");
+            boolean isTransferOrder = note.contains("chuyển khoản") || note.contains("vnpay") || note.contains("vietqr") || note.contains("chuyen khoan");
+            boolean isCodOrder = note.contains("cod") || note.contains("nhận hàng") || note.contains("thanh toán khi nhận hàng")
+                    || (isOnlineOrder && !isTransferOrder && !note.contains("kết hợp"));
+
             if (pays != null && !pays.isEmpty()) {
                 boolean hasCash = pays.stream().anyMatch(p -> {
                     String pt = p.getIdPhuongThuc() != null ? p.getIdPhuongThuc().getTenPhuongThuc().toLowerCase() : "";
-                    return pt.contains("tiền mặt") || pt.contains("tien mat");
+                    return pt.contains("tiền mặt") || pt.contains("tien mat") || pt.contains("cash");
                 });
                 boolean hasTransfer = pays.stream().anyMatch(p -> {
                     String pt = p.getIdPhuongThuc() != null ? p.getIdPhuongThuc().getTenPhuongThuc().toLowerCase() : "";
-                    return pt.contains("chuyển khoản") || pt.contains("ngân hàng") || pt.contains("vnpay");
+                    return pt.contains("chuyển khoản") || pt.contains("ngân hàng") || pt.contains("vnpay") || pt.contains("qr") || pt.contains("vietqr") || pt.contains("momo");
                 });
                 if (hasCash && hasTransfer) {
                     dto.setHinhThucThanhToan("Kết hợp");
-                } else if (hasTransfer) {
+                } else if (note.contains("kết hợp") || note.contains("ket_hop")) {
+                    dto.setHinhThucThanhToan("Kết hợp");
+                } else if (hasTransfer || isTransferOrder) {
                     dto.setHinhThucThanhToan("Chuyển khoản");
+                } else if (isCodOrder) {
+                    dto.setHinhThucThanhToan("Thanh toán khi nhận hàng (COD)");
                 } else {
                     dto.setHinhThucThanhToan("Tiền mặt");
                 }
             } else {
-                dto.setHinhThucThanhToan(Integer.valueOf(1).equals(h.getLoaiDon()) ? "Tiền mặt" : "Chuyển khoản");
+                if (note.contains("kết hợp") || note.contains("ket_hop")) {
+                    dto.setHinhThucThanhToan("Kết hợp");
+                } else if (isTransferOrder) {
+                    dto.setHinhThucThanhToan("Chuyển khoản");
+                } else if (isCodOrder) {
+                    dto.setHinhThucThanhToan("Thanh toán khi nhận hàng (COD)");
+                } else {
+                    dto.setHinhThucThanhToan(Integer.valueOf(1).equals(h.getLoaiDon()) ? "Tiền mặt" : "Thanh toán khi nhận hàng (COD)");
+                }
             }
             list.add(dto);
         }
@@ -295,12 +343,37 @@ private List<InvoiceStatDTO> buildInvoiceStats(List<HoaDon> invoices, Map<Long, 
         }).toList();
     }
 
+    public static BigDecimal calculateInvoiceNetRevenue(HoaDon hd) {
+        if (hd == null) return BigDecimal.ZERO;
+        BigDecimal shipping = (hd.getPhiVanChuyen() != null && hd.getPhiVanChuyen().compareTo(BigDecimal.ZERO) > 0)
+                ? hd.getPhiVanChuyen()
+                : BigDecimal.ZERO;
+        if (hd.getTienSauGiamGia() != null && hd.getTienSauGiamGia().compareTo(BigDecimal.ZERO) > 0) {
+            BigDecimal net = hd.getTienSauGiamGia().subtract(shipping);
+            return net.compareTo(BigDecimal.ZERO) > 0 ? net : BigDecimal.ZERO;
+        }
+        return (hd.getTongTien() != null && hd.getTongTien().compareTo(BigDecimal.ZERO) > 0)
+                ? hd.getTongTien()
+                : BigDecimal.ZERO;
+    }
+
     private KpiDTO calculateKpis(
             List<HoaDon> validInvoices,
             List<ChiTietHoaDon> filteredDetails,
             Map<Long, List<HinhThucThanhToan>> paymentsByInvoice,
             Long brandId,
             String productKeyword) {
+        return calculateKpis(validInvoices, filteredDetails, paymentsByInvoice, brandId, productKeyword, Collections.emptyList(), Collections.emptyList());
+    }
+
+    private KpiDTO calculateKpis(
+            List<HoaDon> validInvoices,
+            List<ChiTietHoaDon> filteredDetails,
+            Map<Long, List<HinhThucThanhToan>> paymentsByInvoice,
+            Long brandId,
+            String productKeyword,
+            List<HoaDon> expectedInvoices,
+            List<ChiTietHoaDon> filteredExpectedDetails) {
 
         BigDecimal totalRevenue = BigDecimal.ZERO;
         BigDecimal cashRevenue = BigDecimal.ZERO;
@@ -345,34 +418,112 @@ private List<InvoiceStatDTO> buildInvoiceStats(List<HoaDon> invoices, Map<Long, 
                 transferRevenue = totalRevenue.subtract(cashRevenue);
             }
         } else {
-            // Không lọc thương hiệu / sản phẩm: Tính chính xác từ bảng HoaDon & HinhThucThanhToan
+            // Không lọc thương hiệu / sản phẩm: Tính chính xác từ bảng HoaDon & HinhThucThanhToan (loại trừ phí vận chuyển)
             for (HoaDon hd : validInvoices) {
                 involvedInvoiceIds.add(hd.getId());
                 List<HinhThucThanhToan> pts = paymentsByInvoice.get(hd.getId());
+                String note = hd.getGhiChu() != null ? hd.getGhiChu().toLowerCase() : "";
+                BigDecimal amt = calculateInvoiceNetRevenue(hd);
+                BigDecimal invCash = BigDecimal.ZERO;
+                BigDecimal invTransfer = BigDecimal.ZERO;
+                boolean isTransferOrder = note.contains("chuyển khoản") || note.contains("vnpay") || note.contains("vietqr") || note.contains("chuyen khoan");
+
                 if (pts != null && !pts.isEmpty()) {
-                    for (HinhThucThanhToan p : pts) {
-                        BigDecimal st = p.getSoTien() != null ? p.getSoTien() : BigDecimal.ZERO;
+                    boolean hasTransferInPts = pts.stream().anyMatch(p -> {
                         String ptName = (p.getIdPhuongThuc() != null && p.getIdPhuongThuc().getTenPhuongThuc() != null)
                                 ? p.getIdPhuongThuc().getTenPhuongThuc().toLowerCase() : "";
-                        if (ptName.contains("tiền mặt") || ptName.contains("cash")) {
-                            cashRevenue = cashRevenue.add(st);
+                        return !ptName.contains("tiền mặt") && !ptName.contains("cash") && !ptName.contains("tien mat");
+                    });
+
+                    if (!hasTransferInPts && isTransferOrder) {
+                        if (note.contains("kết hợp") || note.contains("ket_hop")) {
+                            java.util.regex.Matcher mCash = java.util.regex.Pattern.compile("tiền mặt\\s*[:\\s]?\\s*([0-9.,]+)", java.util.regex.Pattern.CASE_INSENSITIVE).matcher(note);
+                            java.util.regex.Matcher mCk = java.util.regex.Pattern.compile("chuyển khoản\\s*[:\\s]?\\s*([0-9.,]+)", java.util.regex.Pattern.CASE_INSENSITIVE).matcher(note);
+                            BigDecimal cVal = BigDecimal.ZERO;
+                            BigDecimal tVal = BigDecimal.ZERO;
+                            if (mCash.find()) {
+                                try { cVal = new BigDecimal(mCash.group(1).replaceAll("[^0-9]", "")); } catch (Exception ignored) {}
+                            }
+                            if (mCk.find()) {
+                                try { tVal = new BigDecimal(mCk.group(1).replaceAll("[^0-9]", "")); } catch (Exception ignored) {}
+                            }
+                            if (cVal.compareTo(BigDecimal.ZERO) > 0 || tVal.compareTo(BigDecimal.ZERO) > 0) {
+                                invCash = invCash.add(cVal);
+                                invTransfer = invTransfer.add(tVal);
+                            } else {
+                                invTransfer = invTransfer.add(amt);
+                            }
                         } else {
-                            transferRevenue = transferRevenue.add(st);
+                            invTransfer = invTransfer.add(amt);
+                        }
+                    } else {
+                        for (HinhThucThanhToan p : pts) {
+                            BigDecimal st = p.getSoTien() != null ? p.getSoTien() : BigDecimal.ZERO;
+                            String ptName = (p.getIdPhuongThuc() != null && p.getIdPhuongThuc().getTenPhuongThuc() != null)
+                                    ? p.getIdPhuongThuc().getTenPhuongThuc().toLowerCase() : "";
+                            if (ptName.contains("tiền mặt") || ptName.contains("cash") || ptName.contains("tien mat")) {
+                                invCash = invCash.add(st);
+                            } else {
+                                invTransfer = invTransfer.add(st);
+                            }
                         }
                     }
                 } else {
-                    BigDecimal amt = hd.getTienSauGiamGia() != null && hd.getTienSauGiamGia().compareTo(BigDecimal.ZERO) > 0
-                            ? hd.getTienSauGiamGia() : (hd.getTongTien() != null ? hd.getTongTien() : BigDecimal.ZERO);
-                    if (Integer.valueOf(1).equals(hd.getLoaiDon())) {
-                        cashRevenue = cashRevenue.add(amt);
+                    if (isTransferOrder) {
+                        invTransfer = invTransfer.add(amt);
                     } else {
-                        transferRevenue = transferRevenue.add(amt);
+                        invCash = invCash.add(amt);
                     }
                 }
+
+                // Đối soát về đúng doanh thu thuần (đã trừ phí ship) của hóa đơn
+                BigDecimal rawSum = invCash.add(invTransfer);
+                if (rawSum.compareTo(BigDecimal.ZERO) <= 0) {
+                    if (isTransferOrder) {
+                        invTransfer = amt;
+                    } else {
+                        invCash = amt;
+                    }
+                } else if (invCash.compareTo(BigDecimal.ZERO) == 0) {
+                    invTransfer = amt;
+                } else if (invTransfer.compareTo(BigDecimal.ZERO) == 0) {
+                    invCash = amt;
+                } else {
+                    invCash = amt.multiply(invCash).divide(rawSum, 0, RoundingMode.HALF_UP);
+                    invTransfer = amt.subtract(invCash);
+                }
+
+                cashRevenue = cashRevenue.add(invCash);
+                transferRevenue = transferRevenue.add(invTransfer);
             }
             totalRevenue = cashRevenue.add(transferRevenue);
             for (ChiTietHoaDon d : filteredDetails) {
                 totalItemsSold += (d.getSoLuong() != null ? d.getSoLuong() : 0);
+            }
+        }
+
+        // Tính doanh thu dự kiến (Expected Revenue) từ các đơn hàng đang xử lý chưa thanh toán
+        BigDecimal expectedRevenue = BigDecimal.ZERO;
+        long expectedOrders = 0;
+        if (isFiltered) {
+            if (filteredExpectedDetails != null && !filteredExpectedDetails.isEmpty()) {
+                Set<Long> expInvolved = new HashSet<>();
+                for (ChiTietHoaDon d : filteredExpectedDetails) {
+                    BigDecimal tt = d.getThanhTien() != null ? d.getThanhTien() : BigDecimal.ZERO;
+                    expectedRevenue = expectedRevenue.add(tt);
+                    if (d.getIdHoaDon() != null && d.getIdHoaDon().getId() != null) {
+                        expInvolved.add(d.getIdHoaDon().getId());
+                    }
+                }
+                expectedOrders = expInvolved.size();
+            }
+        } else {
+            if (expectedInvoices != null && !expectedInvoices.isEmpty()) {
+                for (HoaDon hd : expectedInvoices) {
+                    BigDecimal amt = calculateInvoiceNetRevenue(hd);
+                    expectedRevenue = expectedRevenue.add(amt);
+                }
+                expectedOrders = expectedInvoices.size();
             }
         }
 
@@ -381,7 +532,10 @@ private List<InvoiceStatDTO> buildInvoiceStats(List<HoaDon> invoices, Map<Long, 
                 ? totalRevenue.divide(BigDecimal.valueOf(totalOrders), 0, RoundingMode.HALF_UP)
                 : BigDecimal.ZERO;
 
-        return new KpiDTO(totalRevenue, cashRevenue, transferRevenue, totalOrders, aov, totalItemsSold);
+        KpiDTO kpi = new KpiDTO(totalRevenue, cashRevenue, transferRevenue, totalOrders, aov, totalItemsSold);
+        kpi.setExpectedRevenue(expectedRevenue);
+        kpi.setExpectedOrders(expectedOrders);
+        return kpi;
     }
 
     private List<BarChartItemDTO> buildBarChart(
@@ -588,8 +742,7 @@ private List<InvoiceStatDTO> buildInvoiceStats(List<HoaDon> invoices, Map<Long, 
         BigDecimal transfer = BigDecimal.ZERO;
 
         for (HoaDon hd : currInvoices) {
-            BigDecimal amt = hd.getTienSauGiamGia() != null && hd.getTienSauGiamGia().compareTo(BigDecimal.ZERO) > 0
-                    ? hd.getTienSauGiamGia() : (hd.getTongTien() != null ? hd.getTongTien() : BigDecimal.ZERO);
+            BigDecimal amt = calculateInvoiceNetRevenue(hd);
             if (Integer.valueOf(1).equals(hd.getLoaiDon())) {
                 cash = cash.add(amt);
             } else {
@@ -600,8 +753,7 @@ private List<InvoiceStatDTO> buildInvoiceStats(List<HoaDon> invoices, Map<Long, 
 
         BigDecimal prevRevenue = BigDecimal.ZERO;
         for (HoaDon hd : prevInvoices) {
-            BigDecimal amt = hd.getTienSauGiamGia() != null && hd.getTienSauGiamGia().compareTo(BigDecimal.ZERO) > 0
-                    ? hd.getTienSauGiamGia() : (hd.getTongTien() != null ? hd.getTongTien() : BigDecimal.ZERO);
+            BigDecimal amt = calculateInvoiceNetRevenue(hd);
             prevRevenue = prevRevenue.add(amt);
         }
 
@@ -751,9 +903,10 @@ private List<InvoiceStatDTO> buildInvoiceStats(List<HoaDon> invoices, Map<Long, 
             kpiHeader.createCell(0).setCellValue("CHỈ SỐ TỔNG QUAN (KPIS)");
             kpiHeader.createCell(1).setCellValue("GIÁ TRỊ");
 
-            sheet1.createRow(r++).createCell(0).setCellValue("Tổng doanh thu: " + data.getKpi().getTotalRevenue());
-            sheet1.createRow(r++).createCell(0).setCellValue("Tiền mặt: " + data.getKpi().getCashRevenue());
-            sheet1.createRow(r++).createCell(0).setCellValue("Chuyển khoản: " + data.getKpi().getTransferRevenue());
+            sheet1.createRow(r++).createCell(0).setCellValue("Doanh thu thực tế: " + data.getKpi().getTotalRevenue());
+            sheet1.createRow(r++).createCell(0).setCellValue("Doanh thu dự kiến: " + data.getKpi().getExpectedRevenue());
+            sheet1.createRow(r++).createCell(0).setCellValue("Tiền mặt (Thực thu): " + data.getKpi().getCashRevenue());
+            sheet1.createRow(r++).createCell(0).setCellValue("Chuyển khoản (Thực thu): " + data.getKpi().getTransferRevenue());
             sheet1.createRow(r++).createCell(0).setCellValue("Tổng đơn hàng: " + data.getKpi().getTotalOrders());
             sheet1.createRow(r++).createCell(0).setCellValue("Giá trị TB đơn (AOV): " + data.getKpi().getAov());
             sheet1.createRow(r++).createCell(0).setCellValue("Sản phẩm đã bán: " + data.getKpi().getTotalItemsSold());
@@ -786,7 +939,7 @@ private List<InvoiceStatDTO> buildInvoiceStats(List<HoaDon> invoices, Map<Long, 
             // Sheet 3: Danh sách đơn hàng
             Sheet sheet3 = workbook.createSheet("DanhSachDonHang");
             Row oHeader = sheet3.createRow(0);
-            String[] oColNames = {"STT", "Mã đơn hàng", "Thời gian tạo", "Khách hàng", "Số điện thoại", "Nhân viên", "Kênh bán", "Hình thức TT", "Trạng thái đơn hàng", "Trạng thái thanh toán", "Tổng tiền", "Thành tiền"};
+            String[] oColNames = {"STT", "Mã đơn hàng", "Thời gian tạo", "Khách hàng", "Số điện thoại", "Nhân viên", "Kênh bán", "Hình thức TT", "Trạng thái đơn hàng", "Trạng thái thanh toán", "Tổng tiền hàng", "Phí vận chuyển", "Doanh thu (trừ ship)"};
             for (int i = 0; i < oColNames.length; i++) {
                 Cell c = oHeader.createCell(i);
                 c.setCellValue(oColNames[i]);
@@ -817,7 +970,8 @@ private List<InvoiceStatDTO> buildInvoiceStats(List<HoaDon> invoices, Map<Long, 
 
                     rowData.createCell(9).setCellValue(Integer.valueOf(1).equals(inv.getTrangThaiThanhToan()) ? "Đã thanh toán" : "Chưa thanh toán");
                     rowData.createCell(10).setCellValue(inv.getTongTien() != null ? inv.getTongTien().doubleValue() : 0.0);
-                    rowData.createCell(11).setCellValue(inv.getTienSauGiamGia() != null ? inv.getTienSauGiamGia().doubleValue() : 0.0);
+                    rowData.createCell(11).setCellValue(inv.getPhiVanChuyen() != null ? inv.getPhiVanChuyen().doubleValue() : 0.0);
+                    rowData.createCell(12).setCellValue(inv.getDoanhThuThuan() != null ? inv.getDoanhThuThuan().doubleValue() : (inv.getTienSauGiamGia() != null ? inv.getTienSauGiamGia().doubleValue() : 0.0));
                     oRowIdx++;
                 }
             }
@@ -955,6 +1109,7 @@ private List<InvoiceStatDTO> buildInvoiceStats(List<HoaDon> invoices, Map<Long, 
             Instant toInstant = def.end.atTime(LocalTime.MAX).atZone(zone).toInstant();
 
             List<HoaDon> invoices = hoaDonRepository.findByNgayTaoBetween(fromInstant, toInstant).stream()
+                    .filter(h -> !isWaitingInvoice(h))
                     .filter(h -> (Integer.valueOf(5).equals(h.getTrangThai()) || Integer.valueOf(1).equals(h.getTrangThaiThanhToan()))
                             && !Integer.valueOf(6).equals(h.getTrangThai()))
                     .toList();
