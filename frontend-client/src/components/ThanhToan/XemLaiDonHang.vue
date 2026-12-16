@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import { formatCurrency } from '@/utils/dinhDang.js'
 import { resolveProductImageUrl, NEUTRAL_PRODUCT_PLACEHOLDER } from '@/utils/luuTruGioHang.js'
+import GhnLogoBadge from '@/components/GhnLogoBadge.vue'
 
 const originalSubtotal = computed(() => {
   return (props.cartItems || []).reduce((sum, item) => {
@@ -169,7 +170,7 @@ const emit = defineEmits([
         </div>
 
         <div class="sum-row">
-          <span>Phí vận chuyển:</span>
+          <span class="shipping-label-with-ghn">Phí vận chuyển: <GhnLogoBadge :height="16" /></span>
           <span class="ship-val">
             {{ shippingFee === 0 ? 'MIỄN PHÍ' : formatCurrency(shippingFee) }}
           </span>
@@ -675,6 +676,13 @@ const emit = defineEmits([
 
 .hint-text strong {
   color: #b45309;
+}
+
+.shipping-label-with-ghn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: nowrap;
 }
 </style>
 

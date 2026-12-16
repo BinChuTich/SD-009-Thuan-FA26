@@ -218,9 +218,9 @@
               <!-- Cột 10: HÀNH ĐỘNG -->
               <td style="text-align: center">
                 <div class="action-buttons-cell">
-                  <!-- Nút đóng ca (nếu đang mở) -->
+                  <!-- Nút đóng ca (chỉ hiện cho Admin hoặc chủ ca đang mở khi không ở chế độ xem) -->
                   <button
-                    v-if="item.trangThai === 1"
+                    v-if="canCloseShift(item)"
                     type="button"
                     class="btn-row-action btn-close-row"
                     @click="openModalDongCa(item)"
@@ -233,8 +233,9 @@
                     </svg>
                   </button>
 
-                  <!-- Nút xem biên bản giao ca -->
+                  <!-- Nút xem biên bản giao ca (chế độ xem chỉ xem được ca đã kết thúc) -->
                   <button
+                    v-if="canViewReceipt(item)"
                     type="button"
                     class="btn-row-action btn-view-receipt"
                     @click="openReceiptModal(item)"
@@ -247,6 +248,12 @@
                       <line x1="16" y1="17" x2="8" y2="17" />
                     </svg>
                   </button>
+
+                  <span
+                    v-if="!canCloseShift(item) && !canViewReceipt(item)"
+                    class="text-muted"
+                    title="Ở chế độ xem chỉ xem được biên bản ca đã kết thúc"
+                  >—</span>
                 </div>
               </td>
             </tr>
@@ -730,10 +737,10 @@
 </template>
 
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import api from '@/api'
 import { showAlert, showConfirm, showToast } from '@/utils/dialog.js'
-import { getCurrentUser } from '@/utils/auth.js'
+import { getCurrentUser, isAdmin, isInViewMode, getActiveShift, setActiveShift, clearActiveShift } from '@/utils/auth.js'
 
 const loading = ref(false)
 const historyList = ref([])
@@ -742,6 +749,33 @@ const activeEmployees = ref([])
 const currentOpenShift = ref(null)
 
 const currentUser = getCurrentUser()
+const activeShiftVersion = ref(0)
+const isViewModeActive = computed(() => {
+  activeShiftVersion.value
+  return isInViewMode()
+})
+
+function isShiftClosed(item) {
+  return Boolean(item && Number(item.trangThai) !== 1)
+}
+
+function isOwnShift(item) {
+  return Boolean(item && currentUser?.id != null && Number(item.nhanVien?.id) === Number(currentUser.id))
+}
+
+function canCloseShift(item) {
+  if (!item || Number(item.trangThai) !== 1) return false
+  if (isAdmin()) return true
+  if (isViewModeActive.value) return false
+  return isOwnShift(item)
+}
+
+function canViewReceipt(item) {
+  if (!item) return false
+  if (isAdmin()) return true
+  if (isViewModeActive.value) return isShiftClosed(item)
+  return isShiftClosed(item) || isOwnShift(item)
+}
 
 const filters = reactive({
   keyword: '',
@@ -896,7 +930,11 @@ async function checkCurrentOpenShift() {
   if (!currentUser?.id) return
   try {
     const res = await api.get(`/api/lich-su-ca/current/${currentUser.id}`)
-    currentOpenShift.value = res.data || null
+    const nextShift = res.data || null
+    currentOpenShift.value = nextShift
+    if (!isAdmin() && (getActiveShift()?.id ?? null) !== (nextShift?.id ?? null)) {
+      setActiveShift(nextShift)
+    }
   } catch (e) {
     currentOpenShift.value = null
   }
@@ -1059,6 +1097,10 @@ const calculatedExpectedCash = computed(() => {
 })
 
 async function openModalDongCa(shift) {
+  if (!canCloseShift(shift)) {
+    showToast('Bạn không có quyền đóng ca làm việc này!', 'warning')
+    return
+  }
   closingTarget.value = shift
   dongCaForm.tienChiTrongCa = Number(shift.tienChiTrongCa || 0)
   dongCaForm.nhanVienNhanId = shift.nhanVienNhan?.id || ''
@@ -1146,6 +1188,9 @@ async function submitDongCa() {
 
     showToast('Kết ca & Bàn giao tiền mặt thành công!', 'success')
     showDongCaModal.value = false
+    if (!isAdmin() && isOwnShift(closingTarget.value)) {
+      clearActiveShift()
+    }
     await checkCurrentOpenShift()
     loadHistory()
 
@@ -1169,6 +1214,10 @@ const receiptShift = ref(null)
 
 async function openReceiptModal(shift) {
   if (!shift) return
+  if (!canViewReceipt(shift)) {
+    showToast('Ở chế độ xem, bạn chỉ có thể xem biên bản các ca đã kết thúc!', 'warning')
+    return
+  }
   try {
     const [res, summaryRes] = await Promise.all([
       api.get(`/api/lich-su-ca/${shift.id}`),
@@ -1199,8 +1248,21 @@ function printReceipt() {
   window.print()
 }
 
+const handleShiftOrAuthChange = () => {
+  activeShiftVersion.value++
+  checkCurrentOpenShift()
+  loadHistory()
+}
+
 onMounted(async () => {
+  window.addEventListener('active-shift-changed', handleShiftOrAuthChange)
+  window.addEventListener('auth-changed', handleShiftOrAuthChange)
   await Promise.all([loadActiveData(), checkCurrentOpenShift(), loadHistory()])
+})
+
+onUnmounted(() => {
+  window.removeEventListener('active-shift-changed', handleShiftOrAuthChange)
+  window.removeEventListener('auth-changed', handleShiftOrAuthChange)
 })
 </script>
 

@@ -1,6 +1,6 @@
 <script setup>
 
-import { ref, computed, watch, onBeforeUnmount } from 'vue'
+import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 
 import { useRoute, useRouter } from 'vue-router'
 
@@ -13,6 +13,7 @@ import { generateQrDataUrl, generateQrSvg } from '@/utils/qrcode.js'
 import { getCurrentUser } from '@/utils/auth.js'
 import RefundOrderModal from '@/components/RefundOrderModal.vue'
 import ModalNhanVienSuaDiaChiDon from '@/components/ModalNhanVienSuaDiaChiDon.vue'
+import GhnLogoBadge from '@/components/GhnLogoBadge.vue'
 
 
 
@@ -1705,7 +1706,14 @@ const mapInvoiceItem = (item, index) => {
 
 
 
-const loadDetail = async (identifier) => {
+const lastInvoiceSyncSignature = ref('')
+
+const buildInvoiceSyncSignature = (raw) => {
+  if (!raw || typeof raw !== 'object') return ''
+  return `${raw['trangThai'] ?? ''}|${raw['trangThaiThanhToan'] ?? raw['daThanhToan'] ?? ''}|${raw['ngayCapNhat'] ?? raw['updatedAt'] ?? ''}|${raw['ghiChu'] ?? raw['note'] ?? ''}`
+}
+
+const loadDetail = async (identifier, { silent = false } = {}) => {
 
   const queryParam = identifier || getRouteParam()
 
@@ -1717,11 +1725,11 @@ const loadDetail = async (identifier) => {
 
   invoiceCode.value = queryParam
 
-  invoiceData.value = createDefaultInvoice(queryParam)
-
-  loading.value = true
-
-  hasAutoPrinted.value = false
+  if (!silent) {
+    invoiceData.value = createDefaultInvoice(queryParam)
+    loading.value = true
+    hasAutoPrinted.value = false
+  }
 
 
 
@@ -1786,6 +1794,7 @@ const loadDetail = async (identifier) => {
 
 
     const returnedCode = getString(data['maHoaDon'], data['code'], queryParam)
+    lastInvoiceSyncSignature.value = buildInvoiceSyncSignature(data)
 
     invoiceData.value.code = returnedCode
 
@@ -2418,6 +2427,8 @@ const loadDetail = async (identifier) => {
 
 
 
+    invoiceData.value.steps = createDefaultInvoice(returnedCode || queryParam).steps
+
     const createTimeStr = formatDateTime(data['ngayTao'] || data['createdAt'])
 
     if (invoiceData.value.steps[0] && !invoiceData.value.steps[0].time) {
@@ -2473,7 +2484,9 @@ const loadDetail = async (identifier) => {
 
     if (currentRequest === requestId) {
 
-      loading.value = false
+      if (!silent) {
+        loading.value = false
+      }
 
       // Tự động in hóa đơn nếu chuyển hướng từ thanh toán (query param autoPrint=true)
 
@@ -3854,9 +3867,87 @@ const handlePrint = () => {
 
 
 
+let liveSyncTimer = null
+let isPollingDetail = false
+
+const pollInvoiceStatus = async () => {
+  if (
+    isPollingDetail ||
+    document.visibilityState !== 'visible' ||
+    loading.value ||
+    updatingStatus.value ||
+    updatingPaymentStatus.value ||
+    refundingOrder.value ||
+    showPaymentModal.value ||
+    showRefundModal.value ||
+    showStaffAddressModal.value ||
+    confirmModal.value?.show
+  ) {
+    return
+  }
+
+  const curStatus = Number(invoiceData.value.status)
+  if (curStatus === 5 || curStatus === 6) return
+
+  const code = invoiceData.value.code || invoiceCode.value || getRouteParam()
+  if (!code) return
+
+  isPollingDetail = true
+  try {
+    const res = await api.get(`/api/hoa-don/code/${encodeURIComponent(code)}`)
+    let raw = res?.data
+    if (raw && !Array.isArray(raw) && raw['data']) {
+      raw = raw['data']
+    }
+    if (!raw || typeof raw !== 'object') return
+
+    const nextSignature = buildInvoiceSyncSignature(raw)
+    if (!nextSignature || nextSignature === lastInvoiceSyncSignature.value) return
+
+    const prevStatus = Number(invoiceData.value.status)
+    const prevPaid = Number(invoiceData.value.trangThaiThanhToan) === 1
+
+    await loadDetail(code, { silent: true })
+
+    const nextStatus = Number(raw['trangThai'])
+    const nextPaid = Number(raw['trangThaiThanhToan'] ?? raw['daThanhToan']) === 1
+    if (prevStatus !== 6 && nextStatus === 6) {
+      const note = String(raw['ghiChu'] || raw['note'] || '').toLowerCase()
+      if (note.includes('quá hạn thanh toán')) {
+        showToast(`Đơn hàng ${code} đã tự động hủy do quá hạn thanh toán online (5 phút).`, 'warning')
+      } else {
+        showToast(`Đơn hàng ${code} đã chuyển sang trạng thái Đã hủy.`, 'warning')
+      }
+    } else if (!prevPaid && nextPaid) {
+      showToast(`Đơn hàng ${code} đã được thanh toán thành công!`, 'success')
+    }
+  } catch (err) {
+    // Bỏ qua lỗi mạng tạm thời khi đồng bộ nền
+  } finally {
+    isPollingDetail = false
+  }
+}
+
+const handleDetailVisibilitySync = () => {
+  if (document.visibilityState === 'visible') {
+    pollInvoiceStatus()
+  }
+}
+
+onMounted(() => {
+  liveSyncTimer = setInterval(pollInvoiceStatus, 4000)
+  document.addEventListener('visibilitychange', handleDetailVisibilitySync)
+})
+
 onBeforeUnmount(() => {
 
   requestId++
+
+  if (liveSyncTimer) {
+    clearInterval(liveSyncTimer)
+    liveSyncTimer = null
+  }
+  document.removeEventListener('visibilitychange', handleDetailVisibilitySync)
 
   if (toastTimer) {
 
@@ -4537,7 +4628,7 @@ onBeforeUnmount(() => {
 
             <div v-if="isDeliveryOrder" class="summary-line shipping-summary-row">
 
-              <span class="s-label">Phí vận chuyển</span>
+              <span class="s-label shipping-label-with-ghn">Phí vận chuyển <GhnLogoBadge :height="16" /></span>
 
               <span
                 class="s-val"
@@ -5521,7 +5612,7 @@ onBeforeUnmount(() => {
 
           <div v-if="isDeliveryOrder" class="calc-row shipping-summary-row">
 
-            <span>Phí vận chuyển:</span>
+            <span class="shipping-label-with-ghn">Phí vận chuyển: <GhnLogoBadge :height="15" /></span>
 
             <span :class="invoiceData.summary.shippingFee > 0 ? 'shipping-fee-value' : 'shipping-free-value'">
               {{ invoiceData.summary.shippingFee > 0 ? `+${formatMoney(invoiceData.summary.shippingFee)}` : 'MIỄN PHÍ' }}
@@ -10434,5 +10525,12 @@ onBeforeUnmount(() => {
   font-size: 11px;
   font-weight: 800;
   letter-spacing: 0.035em;
+}
+
+.shipping-label-with-ghn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: nowrap;
 }
 </style>

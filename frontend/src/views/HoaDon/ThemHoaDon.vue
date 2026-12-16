@@ -190,8 +190,9 @@
 
           <!-- Phí vận chuyển -->
           <div class="form-group">
-            <label>
+            <label class="shipping-label-with-ghn">
               Phí vận chuyển
+              <GhnLogoBadge :height="16" />
             </label>
 
             <div class="input-money">
@@ -308,6 +309,7 @@
 import { ref, computed } from 'vue'
 import { useRouter } from 'vue-router'
 import api from '@/api.js'
+import GhnLogoBadge from '@/components/GhnLogoBadge.vue'
 import Select2Combobox from '@/components/Select2Combobox.vue'
 
 const router = useRouter()
@@ -842,6 +844,13 @@ const quayLai = () => {
   .btn-save {
     width: 100%;
   }
+}
+
+.shipping-label-with-ghn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: nowrap;
 }
 
 </style>

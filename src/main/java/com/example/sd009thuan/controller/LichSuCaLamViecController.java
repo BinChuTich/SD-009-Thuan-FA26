@@ -3,12 +3,15 @@ package com.example.sd009thuan.controller;
 import com.example.sd009thuan.dto.DongMoCaRequest;
 import com.example.sd009thuan.dto.ShiftCashSummaryDTO;
 import com.example.sd009thuan.entity.LichSuCaLamViec;
+import com.example.sd009thuan.security.AuthUser;
 import com.example.sd009thuan.service.LichSuCaLamViecService;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.format.annotation.DateTimeFormat;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
@@ -89,9 +92,14 @@ public class LichSuCaLamViecController {
     }
 
     @PostMapping("/dong-ca")
-    public ResponseEntity<?> dongCa(@Valid @RequestBody DongMoCaRequest req) {
+    public ResponseEntity<?> dongCa(@Valid @RequestBody DongMoCaRequest req, HttpServletRequest httpRequest) {
         try {
-            return ResponseEntity.ok(service.dongCa(req));
+            AuthUser actor = AuthUser.current(httpRequest);
+            boolean isAdmin = actor != null && actor.isAdmin();
+            Long actorId = actor != null ? actor.id() : null;
+            return ResponseEntity.ok(service.dongCa(req, actorId, isAdmin));
+        } catch (SecurityException e) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN).body(Map.of("message", e.getMessage()));
         } catch (IllegalArgumentException e) {
             return ResponseEntity.badRequest().body(Map.of("message", e.getMessage()));
         }

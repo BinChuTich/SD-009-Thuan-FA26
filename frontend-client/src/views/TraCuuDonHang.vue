@@ -9,6 +9,7 @@ import { showAppAlert, showAppToast } from '@/utils/thongBaoDialog.js'
 import { changeOnlinePaymentMethod, continueOnlinePayment, getOnlinePaymentProvider } from '@/utils/onlinePayment.js'
 import OnlinePaymentQrModal from '@/components/OnlinePaymentQrModal.vue'
 import PaymentMethodPickerModal from '@/components/PaymentMethodPickerModal.vue'
+import GhnLogoBadge from '@/components/GhnLogoBadge.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -938,7 +939,7 @@ onUnmounted(() => {
               </div>
 
               <div v-if="shippingFee > 0" class="calc-field-row">
-                <span class="calc-label">Phí vận chuyển</span>
+                <span class="calc-label shipping-label-with-ghn">Phí vận chuyển <GhnLogoBadge :height="16" /></span>
                 <span class="calc-val">+{{ formatCurrency(shippingFee) }}</span>
               </div>
 
@@ -2176,5 +2177,12 @@ onUnmounted(() => {
   .history-time {
     min-width: 0;
   }
+}
+
+.shipping-label-with-ghn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: nowrap;
 }
 </style>

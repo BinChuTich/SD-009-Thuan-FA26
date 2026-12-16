@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import api from '@/api.js'
 import RefundOrderModal from '@/components/RefundOrderModal.vue'
@@ -19,10 +19,12 @@ const errorMessage = ref('')
 const isOrderOutOfStock = ref(false)
 const stockCheckItems = ref([])
 
-const loadHoaDon = async () => {
+const loadHoaDon = async ({ silent = false } = {}) => {
   try {
-    loading.value = true
-    errorMessage.value = ''
+    if (!silent) {
+      loading.value = true
+      errorMessage.value = ''
+    }
     const response = await api.get(`/api/hoa-don/code/${encodeURIComponent(maHoaDon)}`)
     let res = response?.data
     if (res && !Array.isArray(res) && res.data) {
@@ -49,9 +51,13 @@ const loadHoaDon = async () => {
     }
   } catch (error) {
     console.error('Lỗi tải hóa đơn:', error)
-    errorMessage.value = 'Không thể tải thông tin hóa đơn.'
+    if (!silent) {
+      errorMessage.value = 'Không thể tải thông tin hóa đơn.'
+    }
   } finally {
-    loading.value = false
+    if (!silent) {
+      loading.value = false
+    }
   }
 }
 
@@ -453,8 +459,82 @@ const quayLai = () => {
   router.push(`/hoa-don/${maHoaDon}`)
 }
 
+let liveSyncTimer = null
+let isPollingOrder = false
+
+const pollOrderStatus = async () => {
+  if (
+    isPollingOrder ||
+    document.visibilityState !== 'visible' ||
+    !hoaDon.value ||
+    Number(hoaDon.value.trangThai) !== 1 ||
+    loading.value ||
+    saving.value ||
+    paying.value ||
+    refundingOrder.value ||
+    showRefundModal.value
+  ) {
+    return
+  }
+
+  isPollingOrder = true
+  try {
+    const response = await api.get(`/api/hoa-don/code/${encodeURIComponent(maHoaDon)}`)
+    let res = response?.data
+    if (res && !Array.isArray(res) && res.data) {
+      res = res.data
+    }
+    if (!res || typeof res !== 'object') return
+
+    const prevStatus = Number(hoaDon.value.trangThai)
+    const prevPaid = Number(hoaDon.value.trangThaiThanhToan ?? 0)
+    const prevNote = String(hoaDon.value.ghiChu || '')
+
+    const nextStatus = Number(res.trangThai)
+    const nextPaid = Number(res.trangThaiThanhToan ?? 0)
+    const nextNote = String(res.ghiChu || '')
+
+    if (prevStatus === nextStatus && prevPaid === nextPaid && prevNote === nextNote) {
+      return
+    }
+
+    hoaDon.value = res
+    if (nextStatus === 6) {
+      isOrderOutOfStock.value = false
+      stockCheckItems.value = []
+      if (nextNote.toLowerCase().includes('quá hạn thanh toán')) {
+        showToast(`Đơn hàng ${maHoaDon} đã tự động hủy do quá hạn thanh toán online (5 phút).`, 'warning')
+      } else {
+        showToast(`Đơn hàng ${maHoaDon} đã chuyển sang trạng thái Đã hủy.`, 'warning')
+      }
+    } else if (prevPaid !== 1 && nextPaid === 1) {
+      showToast(`Đơn hàng ${maHoaDon} đã được thanh toán thành công!`, 'success')
+    }
+  } catch (err) {
+    // Bỏ qua lỗi mạng tạm thời khi đồng bộ nền
+  } finally {
+    isPollingOrder = false
+  }
+}
+
+const handleVisibilitySync = () => {
+  if (document.visibilityState === 'visible') {
+    pollOrderStatus()
+  }
+}
+
 onMounted(() => {
   loadHoaDon()
+  liveSyncTimer = setInterval(pollOrderStatus, 4000)
+  document.addEventListener('visibilitychange', handleVisibilitySync)
+})
+
+onBeforeUnmount(() => {
+  if (liveSyncTimer) {
+    clearInterval(liveSyncTimer)
+    liveSyncTimer = null
+  }
+  document.removeEventListener('visibilitychange', handleVisibilitySync)
 })
 </script>
 

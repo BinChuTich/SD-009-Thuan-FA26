@@ -907,6 +907,88 @@ public class EmailService {
         }
     }
 
+    @Async
+    public void sendOrderAutoCancelledEmail(HoaDon hoaDon, java.util.List<ChiTietHoaDon> items, String recipientEmail, String cancelReason) {
+        if (hoaDon == null || recipientEmail == null || recipientEmail.trim().isEmpty() || !recipientEmail.contains("@")) {
+            log.info("==> [EmailService] Bỏ qua gửi email thông báo tự động hủy đơn: email người nhận không hợp lệ ('{}')", recipientEmail);
+            return;
+        }
+        String code = hoaDon.getMaHoaDon() != null ? hoaDon.getMaHoaDon() : "";
+        String customerName = hoaDon.getTenKhachHangHienThi() != null ? hoaDon.getTenKhachHangHienThi() : "Quý khách";
+        String method = hoaDon.getPhuongThucThanhToan() != null ? hoaDon.getPhuongThucThanhToan() : "Thanh toán online";
+        String reasonText = (cancelReason != null && !cancelReason.isBlank())
+                ? cancelReason.trim()
+                : "Hệ thống tự động hủy đơn do quá hạn thanh toán online (5 phút)";
+        BigDecimal subtotal = hoaDon.getTongTien() != null ? hoaDon.getTongTien() : BigDecimal.ZERO;
+        BigDecimal shipping = hoaDon.getPhiVanChuyen() != null ? hoaDon.getPhiVanChuyen() : BigDecimal.ZERO;
+        BigDecimal discount = hoaDon.getTongTienGiamGia() != null ? hoaDon.getTongTienGiamGia() : BigDecimal.ZERO;
+        BigDecimal amount = hoaDon.getTienSauGiamGia() != null ? hoaDon.getTienSauGiamGia() : subtotal.add(shipping).subtract(discount);
+        String phone = hoaDon.getSoDienThoaiHienThi() != null ? hoaDon.getSoDienThoaiHienThi() : "---";
+        String address = hoaDon.getDiaChiNhanHang() != null && !hoaDon.getDiaChiNhanHang().isBlank()
+                ? hoaDon.getDiaChiNhanHang() : "Chưa cập nhật";
+        String itemRows = buildOrderItemsHtml(items);
+        String discountRow = discount.compareTo(BigDecimal.ZERO) > 0
+                ? "<div style=\"display:flex;justify-content:space-between;margin-bottom:7px;color:#16a34a\"><span>Giảm giá:</span><strong>-" + formatMoney(discount) + "</strong></div>"
+                : "";
+        String orderDate = formatTime(hoaDon.getNgayTao());
+        String cancelledAt = formatTime(hoaDon.getNgayCapNhat() != null ? hoaDon.getNgayCapNhat() : Instant.now());
+        String orderUrl = clientBaseUrl.replaceAll("/+$", "") + "/tra-cuu?code="
+                + java.net.URLEncoder.encode(code, java.nio.charset.StandardCharsets.UTF_8);
+
+        if (mailSender == null) {
+            log.info("==> [EmailService Mock] Đã gửi email thông báo tự động hủy đơn {} tới {}", code, recipientEmail);
+            return;
+        }
+
+        try {
+            MimeMessage message = mailSender.createMimeMessage();
+            MimeMessageHelper helper = new MimeMessageHelper(message, true, "UTF-8");
+            helper.setFrom(senderEmail, "FF T-Shirt");
+            helper.setTo(recipientEmail.trim());
+            helper.setSubject("[FF T-Shirt] Đơn hàng #" + code + " đã bị tự động hủy do quá hạn thanh toán");
+
+            String html = """
+                <!doctype html><html><body style="margin:0;background:#f4f6f8;font-family:Arial,sans-serif;color:#333">
+                <div style="max-width:650px;margin:24px auto;background:#fff;border:1px solid #e8e4de;border-radius:16px;overflow:hidden;box-shadow:0 4px 18px rgba(0,0,0,.06)">
+                  <div style="padding:26px 30px;text-align:center;color:#fff;background:linear-gradient(135deg,#4a3427,#7b5943)"><h1 style="margin:0;font-size:23px;letter-spacing:1px">FF T-SHIRT STORE</h1><p style="margin:5px 0 0;font-size:13px">Thời trang áo phông cao cấp • Hotline: 0988.888.888</p></div>
+                  <div style="padding:30px">
+                    <div style="padding:15px 18px;margin-bottom:22px;text-align:center;background:#fef2f2;border:1px solid #fecaca;border-radius:10px"><strong style="display:block;color:#b91c1c;font-size:18px">Đơn hàng đã bị tự động hủy sau 5 phút chưa thanh toán</strong><span style="color:#991b1b;font-size:13px">Đơn hàng của bạn quá thời hạn thanh toán online nên hệ thống đã tự động hủy.</span></div>
+                    <p>Xin chào <strong>%s</strong>,</p>
+                    <p style="margin:0 0 16px;color:#555;font-size:14px;line-height:1.6">Rất tiếc, đơn hàng <strong>#%s</strong> của bạn đã quá 5 phút mà chưa ghi nhận thanh toán thành công qua <strong>%s</strong>, nên hệ thống đã tự động hủy đơn và hoàn lại sản phẩm về kho.</p>
+                    <div style="padding:17px 19px;margin:18px 0 23px;background:#faf7f2;border:1px solid #f0eae1;border-radius:10px;line-height:1.8">
+                      <div>Mã đơn hàng: <strong>%s</strong></div>
+                      <div>Thời gian đặt: <strong>%s</strong></div>
+                      <div>Thời gian hủy: <strong>%s</strong></div>
+                      <div>Lý do hủy: <strong style="color:#b91c1c">%s</strong></div>
+                      <div>Số điện thoại: <strong>%s</strong></div>
+                      <div>Địa chỉ nhận hàng: <strong>%s</strong></div>
+                    </div>
+                    <h3 style="margin:0 0 12px;color:#4a3427;font-size:15px">Chi tiết sản phẩm trong đơn:</h3>
+                    <table style="width:100%%;border-collapse:collapse;margin-bottom:23px;border:1px solid #ebd9c8"><thead><tr style="background:#f7f2ea;color:#4a3427;font-size:13px"><th style="padding:10px 8px">#</th><th style="padding:10px 8px;text-align:left">Sản phẩm</th><th style="padding:10px 8px">SL</th><th style="padding:10px 8px;text-align:right">Đơn giá</th><th style="padding:10px 8px;text-align:right">Thành tiền</th></tr></thead><tbody>%s</tbody></table>
+                    <div style="padding:17px 19px;background:#faf7f2;border:1px solid #f0eae1;border-radius:10px;font-size:13.5px">
+                      <div style="display:flex;justify-content:space-between;margin-bottom:7px"><span>Tiền hàng:</span><strong>%s</strong></div>
+                      <div style="display:flex;justify-content:space-between;margin-bottom:7px"><span>Phí vận chuyển:</span><strong>%s</strong></div>%s
+                      <div style="border-top:1px dashed #d5cbc1;margin:10px 0"></div><div style="display:flex;justify-content:space-between;font-size:16px"><strong>Tổng giá trị đơn:</strong><strong style="color:#b91c1c;font-size:18px">%s</strong></div>
+                    </div>
+                    <div style="text-align:center;margin:26px 0 12px"><a href="%s" style="display:inline-block;padding:13px 30px;background:#7b5943;color:#fff;text-decoration:none;border-radius:24px;font-weight:700">Xem chi tiết đơn hàng</a></div>
+                    <p style="text-align:center;font-size:12.5px;color:#777">Nếu bạn vẫn muốn mua sản phẩm, vui lòng đặt lại đơn hàng mới trên website. Nếu bạn đã chuyển khoản thành công trước thời điểm hủy, hãy liên hệ cửa hàng kèm mã đơn hàng để được hỗ trợ kiểm tra ngay.</p>
+                  </div>
+                </div></body></html>
+                """.formatted(
+                    escapeHtml(customerName), escapeHtml(code), escapeHtml(method),
+                    escapeHtml(code), orderDate, cancelledAt, escapeHtml(reasonText),
+                    escapeHtml(phone), escapeHtml(address), itemRows,
+                    formatMoney(subtotal), formatMoney(shipping), discountRow, formatMoney(amount),
+                    orderUrl
+                );
+            helper.setText(html, true);
+            mailSender.send(message);
+            log.info("==> [EmailService] Đã gửi email thông báo tự động hủy đơn {} tới {}", code, recipientEmail);
+        } catch (Exception e) {
+            log.error("==> [EmailService Lỗi] Không thể gửi email thông báo hủy đơn quá hạn {} tới {}: {}", code, recipientEmail, e.getMessage(), e);
+        }
+    }
+
     private String buildOrderItemsHtml(java.util.List<ChiTietHoaDon> items) {
         StringBuilder itemsHtml = new StringBuilder();
         if (items != null && !items.isEmpty()) {

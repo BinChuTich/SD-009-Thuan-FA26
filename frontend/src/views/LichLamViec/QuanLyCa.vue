@@ -98,7 +98,7 @@
               <line x1="12" y1="5" x2="12" y2="19" />
               <line x1="5" y1="12" x2="19" y2="12" />
             </svg>
-            <span>+ Thêm ca làm việc</span>
+            <span>Thêm ca làm việc</span>
           </button>
         </div>
       </div>
@@ -116,12 +116,27 @@
 
     <!-- 2. Bảng danh sách Ca làm việc -->
     <div class="content-card table-card-box">
+      <div class="table-card-header">
+        <div class="table-heading-left">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="table-heading-icon">
+            <line x1="8" y1="6" x2="21" y2="6" />
+            <line x1="8" y1="12" x2="21" y2="12" />
+            <line x1="8" y1="18" x2="21" y2="18" />
+            <line x1="3" y1="6" x2="3.01" y2="6" />
+            <line x1="3" y1="12" x2="3.01" y2="12" />
+            <line x1="3" y1="18" x2="3.01" y2="18" />
+          </svg>
+          <h3 class="table-heading-title">Danh sách ca làm việc</h3>
+        </div>
+        <span class="shift-count-badge">{{ shiftList.length }} ca làm việc</span>
+      </div>
+
       <div class="table-responsive-clean">
         <table class="minimal-styled-table">
           <thead>
             <tr class="header-brown-beige">
               <th style="width: 70px; text-align: center">STT</th>
-              <th style="min-width: 180px">TÊN CA</th>
+              <th style="min-width: 180px; text-align: left">TÊN CA</th>
               <th style="width: 170px; text-align: center">GIỜ BẮT ĐẦU</th>
               <th style="width: 170px; text-align: center">GIỜ KẾT THÚC</th>
               <th style="width: 170px; text-align: center">TRẠNG THÁI</th>
@@ -833,6 +848,46 @@ onMounted(() => {
 }
 
 /* 2. Bảng */
+.table-card-box {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.table-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.table-heading-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.table-heading-icon {
+  color: var(--blue, #496883);
+}
+
+.table-heading-title {
+  margin: 0;
+  font-size: 1.05rem;
+  font-weight: 700;
+  color: #2c3e50;
+}
+
+.shift-count-badge {
+  background-color: #eaf2f6;
+  color: var(--blue, #496883);
+  font-size: 0.8rem;
+  font-weight: 700;
+  padding: 4px 10px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
 .minimal-styled-table {
   width: 100%;
   border-collapse: collapse;
@@ -847,6 +902,7 @@ onMounted(() => {
   font-size: 0.82rem;
   letter-spacing: 0.5px;
   padding: 10px 14px;
+  text-align: left;
   text-transform: uppercase;
 }
 

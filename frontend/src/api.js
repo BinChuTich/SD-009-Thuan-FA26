@@ -20,7 +20,6 @@ api.interceptors.request.use((config) => {
                           url.includes('/api/nhan-vien/forgot-password') ||
                           url.includes('/api/payment/demo/confirm') ||
                           url.includes('/api/lich-su-ca/mo-ca') ||
-                          url.includes('/api/lich-su-ca/dong-ca') ||
                           url.includes('/api/lich-su-ca/ca-hien-tai') ||
                           url.includes('/api/lich-su-ca/current') ||
                           url.includes('/api/lich-su-ca/ca-dong-gan-nhat') ||

@@ -1,6 +1,7 @@
 <script setup>
 import { useRouter } from 'vue-router'
 import { formatCurrency } from '@/utils/dinhDang.js'
+import GhnLogoBadge from '@/components/GhnLogoBadge.vue'
 
 const props = defineProps({
   selectedCount: {
@@ -116,7 +117,7 @@ const emit = defineEmits([
         </div>
 
         <div class="p-row">
-          <span>Phí vận chuyển:</span>
+          <span class="shipping-label-with-ghn">Phí vận chuyển: <GhnLogoBadge :height="16" /></span>
           <span class="ship-val">
             {{ shippingFee === 0 ? 'MIỄN PHÍ' : formatCurrency(shippingFee) }}
           </span>
@@ -403,6 +404,13 @@ const emit = defineEmits([
   opacity: 0.5;
   cursor: not-allowed;
   transform: none;
+}
+
+.shipping-label-with-ghn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: nowrap;
 }
 </style>
 

@@ -6,6 +6,7 @@ import { loadAdministrativeData, getWardsForProvince } from '@/utils/diaGioiHanh
 import { calculateGhnShippingFee } from '@/services/ghnService.js'
 import { showAppAlert, showAppConfirm, showAppToast } from '@/utils/thongBaoDialog.js'
 import { currentClientUser, isClientLoggedIn } from '@/utils/taiKhoanKhachHang.js'
+import GhnLogoBadge from '@/components/GhnLogoBadge.vue'
 
 const props = defineProps({
   modelValue: {
@@ -694,7 +695,7 @@ const handleConfirmOrderUpdate = async () => {
               <div class="sfp-left">
                 <span class="ghn-icon">🚚</span>
                 <div>
-                  <div class="sfp-title">Phí giao hàng mới</div>
+                  <div class="sfp-title shipping-label-with-ghn">Phí giao hàng mới <GhnLogoBadge :height="16" /></div>
                   <div class="sfp-sub">{{ loadingShipping ? 'Đang tính cước...' : shippingMessage }}</div>
                 </div>
               </div>
@@ -1582,5 +1583,12 @@ const handleConfirmOrderUpdate = async () => {
   .address-picker-client-header { align-items: flex-start; padding: 14px; }
   .address-picker-client-actions .btn-primary-addr-sm { padding: 7px 9px; font-size: .75rem; }
   .selected-address-overview-top { align-items: flex-start; flex-direction: column; gap: 2px; }
+}
+
+.shipping-label-with-ghn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: nowrap;
 }
 </style>

@@ -15,6 +15,7 @@ import api from '@/api.js'
 
 
 import Select2Combobox from '@/components/Select2Combobox.vue'
+import GhnLogoBadge from '@/components/GhnLogoBadge.vue'
 
 
 
@@ -13456,7 +13457,7 @@ onMounted(async () => {
 
 
 
-            <span class="line-label">Phí vận chuyển:</span>
+            <span class="line-label shipping-label-with-ghn">Phí vận chuyển: <GhnLogoBadge :height="16" /></span>
 
 
 
@@ -15298,7 +15299,7 @@ onMounted(async () => {
 
 
 
-              <span>Phí vận chuyển (GHN):</span>
+              <span class="shipping-label-with-ghn">Phí vận chuyển: <GhnLogoBadge :height="16" /></span>
 
 
 
@@ -31325,6 +31326,13 @@ onMounted(async () => {
     padding-left: 8px;
     padding-right: 8px;
   }
+}
+
+.shipping-label-with-ghn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: nowrap;
 }
 </style>
 

@@ -5,6 +5,7 @@ import { getProvinces, getWardsByProvince } from '@/services/provincesApi.js'
 import { calculateGhnShippingFee } from '@/services/ghnService.js'
 import { getCurrentUser } from '@/utils/auth.js'
 import { showAlert, showConfirm, showToast } from '@/utils/dialog.js'
+import GhnLogoBadge from '@/components/GhnLogoBadge.vue'
 
 const props = defineProps({
   modelValue: Boolean,
@@ -231,7 +232,7 @@ onMounted(async () => { provinces.value = await getProvinces() })
         <div class="field full"><label>Ghi chú bổ sung</label><textarea v-model="form.note" rows="2" /></div>
       </div>
       <div class="shipping-box">
-        <span>Phí vận chuyển mới</span><b>{{ newShippingFee.toLocaleString('vi-VN') }}đ</b>
+        <span class="shipping-label-with-ghn">Phí vận chuyển mới <GhnLogoBadge :height="16" /></span><b>{{ newShippingFee.toLocaleString('vi-VN') }}đ</b>
         <small>{{ calculating ? 'Đang tính phí...' : shippingMessage }}</small>
       </div>
       <footer>
@@ -334,5 +335,11 @@ onMounted(async () => { provinces.value = await getProvinces() })
 .cancel {
   background: #e7ecf0;
   color: #415a6d;
+}
+.shipping-label-with-ghn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: nowrap;
 }
 </style>
