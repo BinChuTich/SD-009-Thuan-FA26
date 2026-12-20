@@ -119,12 +119,80 @@ watch(() => props.modelValue, async (isOpen) => {
     addressPickerOpen.value = false
     editingAddressId.value = null
     ghiChuMoi.value = ''
-    await loadCustomerAddresses()
+    await loadCustomerAddresses({ keepSelectedId: false, closePicker: true })
   }
 })
 
+// Chuẩn hóa từng phần địa chỉ để đối chiếu chính xác giữa đơn hàng và sổ địa chỉ
+const normalizeAddrPart = (str) => String(str || '').trim().replace(/\s+/g, ' ').toLowerCase()
+
+const normalizeFullAddress = (str) => {
+  return String(str || '')
+    .split(',')
+    .map(s => s.trim().replace(/\s+/g, ' '))
+    .filter(Boolean)
+    .join(', ')
+    .toLowerCase()
+}
+
+// Phân tích chuỗi địa chỉ
+const parseOrderAddress = (rawAddress) => {
+  const parts = String(rawAddress || '').split(',').map(s => s.trim()).filter(Boolean)
+  if (parts.length >= 3) {
+    return {
+      province: parts[parts.length - 1],
+      ward: parts[parts.length - 2],
+      street: parts.slice(0, parts.length - 2).join(', ')
+    }
+  }
+  return { province: '', ward: '', street: String(rawAddress || '').trim() }
+}
+
+const findMatchingOrderAddress = (list) => {
+  if (!Array.isArray(list) || list.length === 0 || !props.order) return null
+
+  const orderAddrRaw = props.order.diaChiNhanHang || ''
+  const orderAddrNorm = normalizeFullAddress(orderAddrRaw)
+  if (!orderAddrNorm) return null
+
+  const parsedOrder = parseOrderAddress(orderAddrRaw)
+  const orderStreetNorm = normalizeAddrPart(parsedOrder.street)
+  const orderWardNorm = normalizeAddrPart(parsedOrder.ward)
+  const orderProvinceNorm = normalizeAddrPart(parsedOrder.province)
+  const orderNameNorm = normalizeAddrPart(props.order.tenKhachHang)
+  const orderPhoneNorm = normalizeAddrPart(props.order.soDienThoaiKhachHang || props.order.soDienThoaiHienThi)
+
+  const isAddressMatch = (a) => {
+    const full2 = normalizeFullAddress([a.diaChiCuThe, a.phuong, a.thanhPho].filter(Boolean).join(', '))
+    const full3 = normalizeFullAddress([a.diaChiCuThe, a.phuong, a.huyen, a.thanhPho].filter(Boolean).join(', '))
+    if (full2 === orderAddrNorm || full3 === orderAddrNorm) {
+      return true
+    }
+    if (orderStreetNorm && orderWardNorm && orderProvinceNorm) {
+      return (
+        normalizeAddrPart(a.diaChiCuThe) === orderStreetNorm &&
+        normalizeAddrPart(a.phuong) === orderWardNorm &&
+        normalizeAddrPart(a.thanhPho) === orderProvinceNorm
+      )
+    }
+    return false
+  }
+
+  const isRecipientMatch = (a) => {
+    const nameNorm = normalizeAddrPart(a.tenNguoiNhan)
+    const phoneNorm = normalizeAddrPart(a.soDienThoaiNhan)
+    const nameOk = !nameNorm || !orderNameNorm || nameNorm === orderNameNorm
+    const phoneOk = !phoneNorm || !orderPhoneNorm || phoneNorm === orderPhoneNorm
+    return nameOk && phoneOk
+  }
+
+  return list.find(a => isAddressMatch(a) && isRecipientMatch(a))
+    || list.find(a => isAddressMatch(a))
+    || null
+}
+
 // Tải danh sách địa chỉ khách hàng
-const loadCustomerAddresses = async () => {
+const loadCustomerAddresses = async ({ keepSelectedId = false, closePicker = false } = {}) => {
   loadingAddresses.value = true
   try {
     let list = []
@@ -134,10 +202,12 @@ const loadCustomerAddresses = async () => {
       list = Array.isArray(res.data) ? res.data : []
     }
 
-    // Nếu khách hàng chưa có địa chỉ lưu nào hoặc là khách vãng lai, tạo địa chỉ mẫu từ đơn hiện tại
-    if (list.length === 0 && props.order) {
+    let matched = findMatchingOrderAddress(list)
+
+    // Nếu địa chỉ hiện tại của đơn không khớp bản ghi nào trong sổ địa chỉ, tạo mục đại diện đúng địa chỉ đơn hàng
+    if (!matched && props.order && (props.order.diaChiNhanHang || '').trim()) {
       const parsed = parseOrderAddress(props.order.diaChiNhanHang || '')
-      list.push({
+      const orderCurr = {
         id: 'order_curr',
         maDiaChi: 'Đơn hàng',
         tenNguoiNhan: props.order.tenKhachHang || '',
@@ -146,22 +216,24 @@ const loadCustomerAddresses = async () => {
         phuong: parsed.ward,
         thanhPho: parsed.province,
         huyen: '',
-        macDinh: true
-      })
+        macDinh: list.length === 0
+      }
+      list.unshift(orderCurr)
+      matched = orderCurr
     }
 
     savedAddresses.value = list
 
-    // Mặc định chọn địa chỉ đầu tiên hoặc địa chỉ khớp với đơn hàng
     if (list.length > 0) {
-      const matched = list.find(a => {
-        const fullA = [a.diaChiCuThe, a.phuong, a.thanhPho].filter(Boolean).join(', ').toLowerCase()
-        const orderA = (props.order?.diaChiNhanHang || '').toLowerCase()
-        return orderA.includes(a.diaChiCuThe?.toLowerCase() || '---') || fullA === orderA
-      }) || list.find(a => a.macDinh) || list[0]
-
-      if (matched) {
-        await selectAddressForOrder(matched)
+      let target = null
+      if (keepSelectedId && selectedAddressId.value != null) {
+        target = list.find(a => a.id === selectedAddressId.value) || null
+      }
+      if (!target) {
+        target = matched || list.find(a => a.macDinh) || list[0]
+      }
+      if (target) {
+        await selectAddressForOrder(target, { closePicker })
       }
     }
   } catch (err) {
@@ -171,25 +243,14 @@ const loadCustomerAddresses = async () => {
   }
 }
 
-// Phân tích chuỗi địa chỉ
-const parseOrderAddress = (rawAddress) => {
-  const parts = rawAddress.split(',').map(s => s.trim()).filter(Boolean)
-  if (parts.length >= 3) {
-    return {
-      province: parts[parts.length - 1],
-      ward: parts[parts.length - 2],
-      street: parts.slice(0, parts.length - 2).join(', ')
-    }
-  }
-  return { province: '', ward: '', street: rawAddress }
-}
-
 // Chọn một địa chỉ trong danh sách
-const selectAddressForOrder = async (addr) => {
+const selectAddressForOrder = async (addr, { closePicker = true } = {}) => {
   if (!addr) return
   selectedAddressId.value = addr.id
   await updateShippingForAddress(addr)
-  addressPickerOpen.value = false
+  if (closePicker) {
+    addressPickerOpen.value = false
+  }
 }
 
 // Tính phí GHN cho địa chỉ được chọn
@@ -325,9 +386,9 @@ const saveAddress = async () => {
         showAppToast('Thêm địa chỉ mới thành công!', 'success')
       }
       showAddressForm.value = false
-      await loadCustomerAddresses()
+      await loadCustomerAddresses({ keepSelectedId: false, closePicker: false })
       if (saved) {
-        await selectAddressForOrder(saved)
+        await selectAddressForOrder(saved, { closePicker: true })
       }
     } else {
       // Khách vãng lai
@@ -356,7 +417,7 @@ const setAsDefault = async (addressId) => {
   try {
     await api.put(`/api/khach-hang/${cId}/dia-chi/${addressId}/mac-dinh`)
     showAppToast('Đã đặt làm địa chỉ mặc định!', 'success')
-    await loadCustomerAddresses()
+    await loadCustomerAddresses({ keepSelectedId: true, closePicker: false })
   } catch (err) {
     showAppAlert(err?.response?.data?.message || 'Không thể đặt địa chỉ mặc định.', 'Lỗi', 'error')
   }
@@ -380,7 +441,7 @@ const deleteAddress = async (addressId) => {
   try {
     await api.delete(`/api/khach-hang/${cId}/dia-chi/${addressId}`)
     showAppToast('Đã xóa địa chỉ thành công!', 'success')
-    await loadCustomerAddresses()
+    await loadCustomerAddresses({ keepSelectedId: true, closePicker: false })
   } catch (err) {
     showAppAlert(err?.response?.data?.message || 'Không thể xóa địa chỉ này.', 'Lỗi', 'error')
   }

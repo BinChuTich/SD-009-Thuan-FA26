@@ -15,6 +15,8 @@ import com.example.sd009thuan.entity.HinhThucThanhToan;
 import com.example.sd009thuan.entity.HoaDon;
 
 import com.example.sd009thuan.entity.LichSuHoaDon;
+import com.example.sd009thuan.entity.ChiTietHoaDon;
+import com.example.sd009thuan.repository.ChiTietHoaDonRepository;
 
 import com.example.sd009thuan.entity.PhuongThucThanhToan;
 
@@ -143,6 +145,12 @@ public class PaymentService {
     private final PhuongThucThanhToanRepository phuongThucThanhToanRepository;
 
     private final LichSuHoaDonRepository lichSuHoaDonRepository;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ChiTietHoaDonRepository chiTietHoaDonRepository;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private EmailService emailService;
 
 
 
@@ -634,6 +642,17 @@ public class PaymentService {
                 history.setNguoiThucHien("Khách hàng online");
                 history.setVaiTroNguoiThucHien("Khách hàng");
                 lichSuHoaDonRepository.save(history);
+                if (Integer.valueOf(2).equals(hd.getLoaiDon()) && emailService != null) {
+                    try {
+                        String recipientEmail = hd.getEmail();
+                        if (recipientEmail != null && recipientEmail.contains("@")) {
+                            List<ChiTietHoaDon> items = chiTietHoaDonRepository != null
+                                    ? chiTietHoaDonRepository.findByIdHoaDon_Id(hd.getId())
+                                    : Collections.emptyList();
+                            emailService.sendOrderPlacedEmail(hd, items, recipientEmail);
+                        }
+                    } catch (Exception ignored) {}
+                }
             }
 
 

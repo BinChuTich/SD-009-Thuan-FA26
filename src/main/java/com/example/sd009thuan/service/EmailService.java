@@ -52,7 +52,7 @@ public class EmailService {
         if (phieu.getLoaiPhieuGiamGia() == 1 && phieu.getGiamToiDa() != null) {
             return """
                 <div style="margin-bottom: 10px; font-size: 14px; color: #333333;">
-                    <span style="font-weight: 700; color: #4a3427;">Giảm tối đa:</span>
+                    <span style="font-weight: 700; color: #4a3427;">Giảm tối đa:&nbsp;</span>
                     <span style="color: #b91c1c; font-weight: 600;">%s</span>
                 </div>
             """.formatted(formatMoney(phieu.getGiamToiDa()));
@@ -339,7 +339,7 @@ public class EmailService {
                             <span style="display: inline-block; background-color: #f1ebe5; color: #4a3427; font-weight: 700; font-size: 14px; padding: 3px 12px; border-radius: 4px; letter-spacing: 0.5px;">%s</span>
                         </div>
                         <div style="margin-bottom: 10px; font-size: 14px; color: #333333;">
-                            <span style="font-weight: 700; color: #4a3427;">Trạng thái:</span>
+                            <span style="font-weight: 700; color: #4a3427;">Trạng thái:&nbsp;</span>
                             <span style="color: #b91c1c; font-weight: 700;">Tạm ngừng hoạt động</span>
                         </div>
                         <div style="font-size: 14px; color: #333333; line-height: 1.5;">
@@ -410,15 +410,15 @@ public class EmailService {
 
                     <div style="background-color: #faf7f2; border: 1px solid #f0eae1; border-left: 4px solid #8c6d58; border-radius: 8px; padding: 20px 24px; margin: 0 0 24px 0; text-align: left;">
                         <div style="margin-bottom: 12px; font-size: 14px; color: #333333;">
-                            <span style="font-weight: 700; color: #4a3427;">Mã nhân viên:</span>
+                            <span style="font-weight: 700; color: #4a3427;">Mã nhân viên:&nbsp;</span>
                             <span style="display: inline-block; background-color: #f1ebe5; color: #4a3427; font-weight: 700; font-size: 14px; padding: 3px 12px; border-radius: 4px; letter-spacing: 0.5px; margin-left: 6px;">%s</span>
                         </div>
                         <div style="margin-bottom: 12px; font-size: 14px; color: #333333;">
-                            <span style="font-weight: 700; color: #4a3427;">Tên tài khoản:</span>
+                            <span style="font-weight: 700; color: #4a3427;">Tên tài khoản:&nbsp;</span>
                             <span style="font-weight: 600; color: #1e3a8a; margin-left: 6px;">%s</span>
                         </div>
                         <div style="margin-bottom: 10px; font-size: 14px; color: #333333;">
-                            <span style="font-weight: 700; color: #4a3427;">Mật khẩu tạm thời:</span>
+                            <span style="font-weight: 700; color: #4a3427;">Mật khẩu tạm thời:&nbsp;</span>
                             <span style="font-weight: 700; color: #b91c1c; font-size: 15px; margin-left: 6px; letter-spacing: 1px;">%s</span>
                         </div>
                         <div style="font-size: 13px; color: #666666; line-height: 1.5; margin-top: 14px; border-top: 1px dashed #d5cbc1; padding-top: 10px;">
@@ -660,15 +660,14 @@ public class EmailService {
             if (discount.compareTo(BigDecimal.ZERO) > 0) {
                 String voucherName = hoaDon.getIdPhieuGiamGia() != null ? hoaDon.getIdPhieuGiamGia().getTenPhieuGiamGia() : "Phiếu giảm giá";
                 voucherRowHtml = "<div style=\"display: flex; justify-content: space-between; margin-bottom: 6px; font-size: 13.5px; color: #16a34a;\">" +
-                        "<span>Giảm giá (" + voucherName + "):</span>" +
+                        "<span style=\"margin-right: 6px;\">Giảm giá (" + voucherName + "):&nbsp;</span>" +
                         "<span style=\"font-weight: 600;\">-" + formatMoney(discount) + "</span>" +
                         "</div>";
             }
 
             String customerName = hoaDon.getTenKhachHangHienThi() != null ? hoaDon.getTenKhachHangHienThi() : "Quý khách";
-            String paymentStatusText = (hoaDon.getTrangThaiThanhToan() != null && hoaDon.getTrangThaiThanhToan() == 1)
-                    ? "<span style=\"color: #16a34a; font-weight: 700;\">Đã thanh toán</span>"
-                    : "<span style=\"color: #d97706; font-weight: 700;\">Chưa thanh toán (COD / Chờ thanh toán)</span>";
+            String paymentMethodLabel = resolvePaymentMethodLabel(hoaDon);
+            String paymentStatusText = buildPaymentStatusHtml(hoaDon, paymentMethodLabel);
             String deliveryAddress = (hoaDon.getDiaChiNhanHang() != null && !hoaDon.getDiaChiNhanHang().isBlank())
                     ? hoaDon.getDiaChiNhanHang()
                     : (Integer.valueOf(1).equals(hoaDon.getLoaiDon()) ? "Nhận trực tiếp tại quầy" : "Chưa cập nhật");
@@ -726,23 +725,27 @@ public class EmailService {
                         <!-- Order info summary -->
                         <div style="background-color: #faf7f2; border: 1px solid #f0eae1; border-radius: 10px; padding: 18px 20px; margin-bottom: 24px;">
                             <div style="display: flex; justify-content: space-between; margin-bottom: 8px; font-size: 13.5px;">
-                                <span style="color: #666;">Mã đơn hàng:</span>
+                                <span style="color: #666; margin-right: 6px;">Mã đơn hàng:&nbsp;</span>
                                 <span style="font-weight: 700; color: #4a3427; font-family: monospace; font-size: 14px;">{{maDon}}</span>
                             </div>
                             <div style="display: flex; justify-content: space-between; margin-bottom: 8px; font-size: 13.5px;">
-                                <span style="color: #666;">Thời gian đặt:</span>
+                                <span style="color: #666; margin-right: 6px;">Thời gian đặt:&nbsp;</span>
                                 <span style="font-weight: 600; color: #333;">{{orderDate}}</span>
                             </div>
                             <div style="display: flex; justify-content: space-between; margin-bottom: 8px; font-size: 13.5px;">
-                                <span style="color: #666;">Trạng thái thanh toán:</span>
+                                <span style="color: #666; margin-right: 6px;">Phương thức thanh toán:&nbsp;</span>
+                                <span style="font-weight: 600; color: #333;">{{paymentMethodLabel}}</span>
+                            </div>
+                            <div style="display: flex; justify-content: space-between; margin-bottom: 8px; font-size: 13.5px;">
+                                <span style="color: #666; margin-right: 6px;">Trạng thái thanh toán:&nbsp;</span>
                                 <span>{{paymentStatusText}}</span>
                             </div>
                             <div style="display: flex; justify-content: space-between; margin-bottom: 8px; font-size: 13.5px;">
-                                <span style="color: #666;">Số điện thoại:</span>
+                                <span style="color: #666; margin-right: 6px;">Số điện thoại:&nbsp;</span>
                                 <span style="font-weight: 600; color: #333;">{{phone}}</span>
                             </div>
                             <div style="display: flex; justify-content: space-between; font-size: 13.5px;">
-                                <span style="color: #666; flex-shrink: 0; margin-right: 12px;">Địa chỉ nhận hàng:</span>
+                                <span style="color: #666; flex-shrink: 0; margin-right: 12px;">Địa chỉ nhận hàng:&nbsp;</span>
                                 <span style="font-weight: 600; color: #333; text-align: right;">{{deliveryAddress}}</span>
                             </div>
                         </div>
@@ -771,17 +774,17 @@ public class EmailService {
                         <!-- Price calculation summary -->
                         <div style="background-color: #faf7f2; border: 1px solid #f0eae1; border-radius: 10px; padding: 18px 20px; margin-bottom: 28px;">
                             <div style="display: flex; justify-content: space-between; margin-bottom: 6px; font-size: 13.5px; color: #555;">
-                                <span>Tiền hàng:</span>
+                                <span style="margin-right: 6px;">Tiền hàng:&nbsp;</span>
                                 <span style="font-weight: 600;">{{subtotal}}</span>
                             </div>
                             <div style="display: flex; justify-content: space-between; margin-bottom: 6px; font-size: 13.5px; color: #555;">
-                                <span>Phí vận chuyển:</span>
+                                <span style="margin-right: 6px;">Phí vận chuyển:&nbsp;</span>
                                 <span style="font-weight: 600;">{{shipping}}</span>
                             </div>
                             {{voucherRowHtml}}
                             <div style="border-top: 1px dashed #d5cbc1; margin: 10px 0;"></div>
                             <div style="display: flex; justify-content: space-between; font-size: 15.5px;">
-                                <span style="font-weight: 700; color: #2b353b;">Tổng thanh toán:</span>
+                                <span style="font-weight: 700; color: #2b353b; margin-right: 6px;">Tổng thanh toán:&nbsp;</span>
                                 <span style="font-weight: 800; color: #b91c1c; font-size: 17px;">{{finalTotal}}</span>
                             </div>
                         </div>
@@ -815,6 +818,7 @@ public class EmailService {
                     .replace("{{maDon}}", maDon)
                     .replace("{{orderUrl}}", escapeHtml(orderUrl))
                     .replace("{{orderDate}}", orderDate)
+                    .replace("{{paymentMethodLabel}}", escapeHtml(paymentMethodLabel))
                     .replace("{{paymentStatusText}}", paymentStatusText)
                     .replace("{{phone}}", phone)
                     .replace("{{deliveryAddress}}", deliveryAddress)
@@ -834,6 +838,51 @@ public class EmailService {
         }
     }
 
+    public static String resolvePaymentMethodLabel(HoaDon hoaDon) {
+        if (hoaDon == null) {
+            return "Thanh toán khi nhận hàng (COD)";
+        }
+        try {
+            String method = hoaDon.getPhuongThucThanhToan();
+            if (method != null && !method.isBlank()) {
+                return method;
+            }
+        } catch (Exception ignored) {
+            // Fallback đọc từ ghiChu nếu lazy collection không truy cập được trong thread @Async
+        }
+        String note = hoaDon.getGhiChu() != null ? hoaDon.getGhiChu().toUpperCase(java.util.Locale.ROOT) : "";
+        if (note.contains("KẾT HỢP") || note.contains("KET_HOP")) return "Kết hợp";
+        if (note.contains("VNPAY")) return "Cổng thanh toán VNPAY";
+        if (note.contains("MOMO")) return "Ví MoMo";
+        if (note.contains("VIETQR") || note.contains("CHUYỂN KHOẢN")) return "Chuyển khoản VietQR";
+        if (note.contains("COD") || note.contains("NHẬN HÀNG") || note.contains("THANH TOÁN KHI NHẬN HÀNG")) {
+            return "Thanh toán khi nhận hàng (COD)";
+        }
+        return Integer.valueOf(1).equals(hoaDon.getLoaiDon()) ? "Tiền mặt" : "Thanh toán khi nhận hàng (COD)";
+    }
+
+    public static String buildPaymentStatusHtml(HoaDon hoaDon, String paymentMethodLabel) {
+        String method = (paymentMethodLabel != null && !paymentMethodLabel.isBlank())
+                ? paymentMethodLabel
+                : resolvePaymentMethodLabel(hoaDon);
+        if (hoaDon != null && Integer.valueOf(1).equals(hoaDon.getTrangThaiThanhToan())) {
+            return "<span style=\"color: #16a34a; font-weight: 700;\">Đã thanh toán (" + escapeHtmlStatic(method) + ")</span>";
+        }
+        String lower = method.toLowerCase(java.util.Locale.ROOT);
+        if (lower.contains("cod") || lower.contains("nhận hàng")) {
+            return "<span style=\"color: #d97706; font-weight: 700;\">Chưa thanh toán (Thanh toán khi nhận hàng - COD)</span>";
+        }
+        return "<span style=\"color: #d97706; font-weight: 700;\">Chưa thanh toán (Chờ thanh toán - " + escapeHtmlStatic(method) + ")</span>";
+    }
+
+    private static String escapeHtmlStatic(String raw) {
+        if (raw == null) return "";
+        return raw.replace("&", "&amp;")
+                .replace("<", "&lt;")
+                .replace(">", "&gt;")
+                .replace("\"", "&quot;");
+    }
+
     public boolean sendUnpaidOrderReminderEmail(HoaDon hoaDon, java.util.List<ChiTietHoaDon> items, String recipientEmail) {
         if (hoaDon == null || recipientEmail == null || !recipientEmail.contains("@")) return false;
         String code = hoaDon.getMaHoaDon() != null ? hoaDon.getMaHoaDon() : "";
@@ -848,7 +897,7 @@ public class EmailService {
                 ? hoaDon.getDiaChiNhanHang() : "Chưa cập nhật";
         String itemRows = buildOrderItemsHtml(items);
         String discountRow = discount.compareTo(BigDecimal.ZERO) > 0
-                ? "<div style=\"display:flex;justify-content:space-between;margin-bottom:7px;color:#16a34a\"><span>Giảm giá:</span><strong>-" + formatMoney(discount) + "</strong></div>"
+                ? "<div style=\"display:flex;justify-content:space-between;margin-bottom:7px;color:#16a34a\"><span style=\"margin-right:6px\">Giảm giá:&nbsp;</span><strong>-" + formatMoney(discount) + "</strong></div>"
                 : "";
         // Giữ nguyên origin đã cấu hình. localStorage/cookie đăng nhập bị tách theo origin,
         // nên tự đổi localhost thành IP LAN sẽ làm cùng trình duyệt trông như chưa đăng nhập.
@@ -884,9 +933,9 @@ public class EmailService {
                     <h3 style="margin:0 0 12px;color:#4a3427;font-size:15px">Chi tiết sản phẩm đã đặt:</h3>
                     <table style="width:100%%;border-collapse:collapse;margin-bottom:23px;border:1px solid #ebd9c8"><thead><tr style="background:#f7f2ea;color:#4a3427;font-size:13px"><th style="padding:10px 8px">#</th><th style="padding:10px 8px;text-align:left">Sản phẩm</th><th style="padding:10px 8px">SL</th><th style="padding:10px 8px;text-align:right">Đơn giá</th><th style="padding:10px 8px;text-align:right">Thành tiền</th></tr></thead><tbody>%s</tbody></table>
                     <div style="padding:17px 19px;background:#faf7f2;border:1px solid #f0eae1;border-radius:10px;font-size:13.5px">
-                      <div style="display:flex;justify-content:space-between;margin-bottom:7px"><span>Tiền hàng:</span><strong>%s</strong></div>
-                      <div style="display:flex;justify-content:space-between;margin-bottom:7px"><span>Phí vận chuyển:</span><strong>%s</strong></div>%s
-                      <div style="border-top:1px dashed #d5cbc1;margin:10px 0"></div><div style="display:flex;justify-content:space-between;font-size:16px"><strong>Tổng thanh toán:</strong><strong style="color:#b91c1c;font-size:18px">%s</strong></div>
+                      <div style="display:flex;justify-content:space-between;margin-bottom:7px"><span style="margin-right:6px">Tiền hàng:&nbsp;</span><strong>%s</strong></div>
+                      <div style="display:flex;justify-content:space-between;margin-bottom:7px"><span style="margin-right:6px">Phí vận chuyển:&nbsp;</span><strong>%s</strong></div>%s
+                      <div style="border-top:1px dashed #d5cbc1;margin:10px 0"></div><div style="display:flex;justify-content:space-between;font-size:16px"><strong style="margin-right:6px">Tổng thanh toán:&nbsp;</strong><strong style="color:#b91c1c;font-size:18px">%s</strong></div>
                     </div>
                     <div style="text-align:center;margin:26px 0 12px"><a href="%s" style="display:inline-block;padding:13px 30px;background:#7b5943;color:#fff;text-decoration:none;border-radius:24px;font-weight:700">Mở đơn hàng &amp; tiếp tục thanh toán</a></div>
                     <p style="text-align:center;font-size:12.5px;color:#777">Nếu bạn đã thanh toán, vui lòng bỏ qua email này hoặc liên hệ cửa hàng để được kiểm tra.</p>
@@ -928,7 +977,7 @@ public class EmailService {
                 ? hoaDon.getDiaChiNhanHang() : "Chưa cập nhật";
         String itemRows = buildOrderItemsHtml(items);
         String discountRow = discount.compareTo(BigDecimal.ZERO) > 0
-                ? "<div style=\"display:flex;justify-content:space-between;margin-bottom:7px;color:#16a34a\"><span>Giảm giá:</span><strong>-" + formatMoney(discount) + "</strong></div>"
+                ? "<div style=\"display:flex;justify-content:space-between;margin-bottom:7px;color:#16a34a\"><span style=\"margin-right:6px\">Giảm giá:&nbsp;</span><strong>-" + formatMoney(discount) + "</strong></div>"
                 : "";
         String orderDate = formatTime(hoaDon.getNgayTao());
         String cancelledAt = formatTime(hoaDon.getNgayCapNhat() != null ? hoaDon.getNgayCapNhat() : Instant.now());
@@ -966,9 +1015,9 @@ public class EmailService {
                     <h3 style="margin:0 0 12px;color:#4a3427;font-size:15px">Chi tiết sản phẩm trong đơn:</h3>
                     <table style="width:100%%;border-collapse:collapse;margin-bottom:23px;border:1px solid #ebd9c8"><thead><tr style="background:#f7f2ea;color:#4a3427;font-size:13px"><th style="padding:10px 8px">#</th><th style="padding:10px 8px;text-align:left">Sản phẩm</th><th style="padding:10px 8px">SL</th><th style="padding:10px 8px;text-align:right">Đơn giá</th><th style="padding:10px 8px;text-align:right">Thành tiền</th></tr></thead><tbody>%s</tbody></table>
                     <div style="padding:17px 19px;background:#faf7f2;border:1px solid #f0eae1;border-radius:10px;font-size:13.5px">
-                      <div style="display:flex;justify-content:space-between;margin-bottom:7px"><span>Tiền hàng:</span><strong>%s</strong></div>
-                      <div style="display:flex;justify-content:space-between;margin-bottom:7px"><span>Phí vận chuyển:</span><strong>%s</strong></div>%s
-                      <div style="border-top:1px dashed #d5cbc1;margin:10px 0"></div><div style="display:flex;justify-content:space-between;font-size:16px"><strong>Tổng giá trị đơn:</strong><strong style="color:#b91c1c;font-size:18px">%s</strong></div>
+                      <div style="display:flex;justify-content:space-between;margin-bottom:7px"><span style="margin-right:6px">Tiền hàng:&nbsp;</span><strong>%s</strong></div>
+                      <div style="display:flex;justify-content:space-between;margin-bottom:7px"><span style="margin-right:6px">Phí vận chuyển:&nbsp;</span><strong>%s</strong></div>%s
+                      <div style="border-top:1px dashed #d5cbc1;margin:10px 0"></div><div style="display:flex;justify-content:space-between;font-size:16px"><strong style="margin-right:6px">Tổng giá trị đơn:&nbsp;</strong><strong style="color:#b91c1c;font-size:18px">%s</strong></div>
                     </div>
                     <div style="text-align:center;margin:26px 0 12px"><a href="%s" style="display:inline-block;padding:13px 30px;background:#7b5943;color:#fff;text-decoration:none;border-radius:24px;font-weight:700">Xem chi tiết đơn hàng</a></div>
                     <p style="text-align:center;font-size:12.5px;color:#777">Nếu bạn vẫn muốn mua sản phẩm, vui lòng đặt lại đơn hàng mới trên website. Nếu bạn đã chuyển khoản thành công trước thời điểm hủy, hãy liên hệ cửa hàng kèm mã đơn hàng để được hỗ trợ kiểm tra ngay.</p>
@@ -1116,23 +1165,23 @@ public class EmailService {
 
                         <div style="background-color: #faf7f2; border: 1px solid #f0eae1; border-radius: 10px; padding: 18px 20px; margin-bottom: 24px;">
                             <div style="display: flex; justify-content: space-between; margin-bottom: 8px; font-size: 13.5px;">
-                                <span style="color: #666;">Mã đơn hàng:</span>
+                                <span style="color: #666; margin-right: 6px;">Mã đơn hàng:&nbsp;</span>
                                 <span style="font-weight: 700; color: #4a3427; font-family: monospace; font-size: 14px;">{{maDon}}</span>
                             </div>
                             <div style="display: flex; justify-content: space-between; margin-bottom: 8px; font-size: 13.5px;">
-                                <span style="color: #666;">Thời gian đặt:</span>
+                                <span style="color: #666; margin-right: 6px;">Thời gian đặt:&nbsp;</span>
                                 <span style="font-weight: 600; color: #333;">{{orderDate}}</span>
                             </div>
                             <div style="display: flex; justify-content: space-between; margin-bottom: 8px; font-size: 13.5px;">
-                                <span style="color: #666;">Số điện thoại:</span>
+                                <span style="color: #666; margin-right: 6px;">Số điện thoại:&nbsp;</span>
                                 <span style="font-weight: 600; color: #333;">{{phone}}</span>
                             </div>
                             <div style="display: flex; justify-content: space-between; margin-bottom: 8px; font-size: 13.5px;">
-                                <span style="color: #666;">Số tiền hoàn lại:</span>
+                                <span style="color: #666; margin-right: 6px;">Số tiền hoàn lại:&nbsp;</span>
                                 <span style="font-weight: 800; color: #b91c1c; font-size: 15px;">{{refundTotal}}</span>
                             </div>
                             <div style="display: flex; justify-content: space-between; font-size: 13.5px;">
-                                <span style="color: #666; flex-shrink: 0; margin-right: 12px;">Lý do:</span>
+                                <span style="color: #666; flex-shrink: 0; margin-right: 12px;">Lý do:&nbsp;</span>
                                 <span style="font-weight: 600; color: #9a3412; text-align: right;">{{safeReason}}</span>
                             </div>
                         </div>
@@ -1331,15 +1380,15 @@ public class EmailService {
 
                     <div style="background-color: #faf7f2; border: 1px solid #f0eae1; border-left: 4px solid #8c6d58; border-radius: 8px; padding: 20px 24px; margin: 0 0 24px 0; text-align: left;">
                         <div style="margin-bottom: 12px; font-size: 14px; color: #333333;">
-                            <span style="font-weight: 700; color: #4a3427;">Mã nhân viên:</span>
+                            <span style="font-weight: 700; color: #4a3427;">Mã nhân viên:&nbsp;</span>
                             <span style="display: inline-block; background-color: #f1ebe5; color: #4a3427; font-weight: 700; font-size: 13.5px; padding: 2px 10px; border-radius: 4px; letter-spacing: 0.5px; margin-left: 6px;">%s</span>
                         </div>
                         <div style="margin-bottom: 12px; font-size: 14px; color: #333333;">
-                            <span style="font-weight: 700; color: #4a3427;">Tên tài khoản:</span>
+                            <span style="font-weight: 700; color: #4a3427;">Tên tài khoản:&nbsp;</span>
                             <span style="font-weight: 600; color: #1e3a8a; margin-left: 6px;">%s</span>
                         </div>
                         <div style="margin-bottom: 10px; font-size: 14px; color: #333333;">
-                            <span style="font-weight: 700; color: #4a3427;">Mật khẩu mới:</span>
+                            <span style="font-weight: 700; color: #4a3427;">Mật khẩu mới:&nbsp;</span>
                             <span style="display: inline-block; background-color: #fce7e7; color: #b91c1c; font-weight: 700; font-size: 16px; padding: 4px 14px; border-radius: 4px; letter-spacing: 1px; margin-left: 6px; border: 1px dashed #f87171;">%s</span>
                         </div>
                         <div style="font-size: 13px; color: #666666; line-height: 1.5; margin-top: 14px; border-top: 1px dashed #d5cbc1; padding-top: 10px;">
