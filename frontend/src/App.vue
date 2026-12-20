@@ -5,6 +5,7 @@ import GlobalDialog from '@/components/GlobalDialog.vue'
 import { showToast, showAlert } from '@/utils/dialog.js'
 import { getCurrentUser, setCurrentUser, logout, isAdmin, getActiveShift, setActiveShift, clearActiveShift } from '@/utils/auth.js'
 import { openCustomerDisplayWindow } from '@/utils/customerDisplay.js'
+import { printShiftReceipt } from '@/utils/printShiftReceipt.js'
 import api from '@/api.js'
 
 const handleOpenPosMenu = () => {
@@ -790,6 +791,10 @@ async function submitDongCaFromModal() {
       ghiChu: dongCaForm.value.ghiChu ? dongCaForm.value.ghiChu.trim() : null
     }
 
+    const fallbackInvoices = Array.isArray(shiftSummary.value?.danhSachHoaDon)
+      ? [...shiftSummary.value.danhSachHoaDon]
+      : []
+
     const res = await api.post('/api/lich-su-ca/dong-ca', payload)
     showToast('Kết thúc ca & Bàn giao tiền mặt thành công!', 'success')
     const closedShiftData = res.data
@@ -804,12 +809,27 @@ async function submitDongCaFromModal() {
     window.dispatchEvent(new CustomEvent('shift-closed', { detail: closedShiftData }))
 
     if (closedShiftData) {
-      try {
-        const receiptRes = await api.get(`/api/lich-su-ca/${closedShiftData.id}`)
-        receiptShift.value = receiptRes.data || closedShiftData
-      } catch (receiptError) {
-        console.warn('Không tải được đầy đủ dữ liệu biên bản, dùng dữ liệu đóng ca:', receiptError)
-        receiptShift.value = closedShiftData
+      let baseReceipt = closedShiftData
+      let danhSachHoaDon = Array.isArray(closedShiftData.danhSachHoaDon)
+        ? closedShiftData.danhSachHoaDon
+        : fallbackInvoices
+      if (closedShiftData.id) {
+        const [receiptResult, summaryResult] = await Promise.allSettled([
+          api.get(`/api/lich-su-ca/${closedShiftData.id}`),
+          api.get(`/api/lich-su-ca/${closedShiftData.id}/summary`)
+        ])
+        if (receiptResult.status === 'fulfilled' && receiptResult.value?.data) {
+          baseReceipt = receiptResult.value.data
+        }
+        if (summaryResult.status === 'fulfilled' && Array.isArray(summaryResult.value?.data?.danhSachHoaDon)) {
+          danhSachHoaDon = summaryResult.value.data.danhSachHoaDon
+        } else if (Array.isArray(baseReceipt?.danhSachHoaDon)) {
+          danhSachHoaDon = baseReceipt.danhSachHoaDon
+        }
+      }
+      receiptShift.value = {
+        ...baseReceipt,
+        danhSachHoaDon
       }
       showReceiptModal.value = true
     }
@@ -831,6 +851,10 @@ function calculateReceiptExpected(s) {
 }
 
 function printReceipt() {
+  if (receiptShift.value) {
+    printShiftReceipt(receiptShift.value)
+    return
+  }
   window.print()
 }
 </script>
@@ -4267,8 +4291,8 @@ button, input, select, textarea {
     visibility: hidden !important;
   }
 
-  #print-receipt-area,
-  #print-receipt-area * {
+  body:has(#print-receipt-area) #print-receipt-area,
+  body:has(#print-receipt-area) #print-receipt-area * {
     visibility: visible !important;
   }
 
