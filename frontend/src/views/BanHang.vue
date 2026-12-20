@@ -2,7 +2,7 @@
 
 
 
-import { ref, computed, onMounted, onUnmounted, watch, nextTick } from 'vue'
+import { ref, reactive, computed, onMounted, onUnmounted, watch, nextTick } from 'vue'
 
 
 
@@ -1068,7 +1068,9 @@ const addWaitingInvoice = async () => {
 
       activeInvoiceId.value = newInv.id
 
-
+      if (newInv.maHoaDon) {
+        api.post(`/api/payment/reset-status/${encodeURIComponent(newInv.maHoaDon)}`).catch(() => {})
+      }
 
       showToast(`Đã tạo hóa đơn chờ ${newInv.maHoaDon}!`)
 
@@ -1194,6 +1196,10 @@ const confirmRemoveInvoice = (inv) => {
 
 
 
+          }
+
+          if (inv.code) {
+            api.post(`/api/payment/reset-status/${encodeURIComponent(inv.code)}`).catch(() => {})
           }
 
 
@@ -3732,6 +3738,128 @@ const deliveryWardsList = ref([])
 
 const isCalculatingShipping = ref(false)
 
+const deliveryValidationTouched = reactive({
+  customerName: false,
+  customerPhone: false,
+  deliveryProvince: false,
+  deliveryWard: false,
+  deliveryDetail: false,
+  showAll: false
+})
+
+const resetDeliveryValidation = () => {
+  deliveryValidationTouched.customerName = false
+  deliveryValidationTouched.customerPhone = false
+  deliveryValidationTouched.deliveryProvince = false
+  deliveryValidationTouched.deliveryWard = false
+  deliveryValidationTouched.deliveryDetail = false
+  deliveryValidationTouched.showAll = false
+}
+
+watch(activeInvoiceId, () => {
+  resetDeliveryValidation()
+})
+
+watch(() => currentInvoice.value?.isDelivery, () => {
+  resetDeliveryValidation()
+})
+
+const getPhoneValidationError = (rawPhone, required = false) => {
+  const phone = String(rawPhone || '').trim()
+  if (!phone) {
+    return required ? 'Vui lòng nhập số điện thoại người nhận (10 số, bắt đầu bằng số 0).' : ''
+  }
+  if (/[^0-9]/.test(phone)) {
+    return 'Số điện thoại chỉ được nhập chữ số (0-9), không chứa chữ cái hay khoảng trắng.'
+  }
+  if (!phone.startsWith('0')) {
+    return 'Số điện thoại bắt buộc bắt đầu bằng số 0 (VD: 0987654321).'
+  }
+  if (phone.length < 10) {
+    return `Số điện thoại chưa đủ 10 số (hiện tại ${phone.length}/10 số).`
+  }
+  if (phone.length > 10) {
+    return `Số điện thoại vượt quá 10 số (hiện tại ${phone.length}/10 số).`
+  }
+  if (!/^(0[3|5|7|8|9])[0-9]{8}$/.test(phone)) {
+    return 'Đầu số không hợp lệ (hợp lệ: 03, 05, 07, 08, 09 — VD: 0987654321).'
+  }
+  return ''
+}
+
+const getDeliveryValidationErrors = (inv = currentInvoice.value) => {
+  const errors = {
+    customerName: '',
+    customerPhone: '',
+    deliveryProvince: '',
+    deliveryWard: '',
+    deliveryDetail: ''
+  }
+  if (!inv) return errors
+  if (!inv.isDelivery) {
+    errors.customerPhone = getPhoneValidationError(inv.customerPhone, false)
+    return errors
+  }
+
+  const name = String(inv.customerName || '').trim()
+  if (!name || name.toLowerCase() === 'khách lẻ') {
+    errors.customerName = 'Vui lòng nhập tên người nhận cụ thể (không được để "Khách lẻ").'
+  } else if (name.length < 2) {
+    errors.customerName = 'Tên người nhận phải có ít nhất 2 ký tự.'
+  }
+
+  errors.customerPhone = getPhoneValidationError(inv.customerPhone, true)
+
+  if (!inv.deliveryProvinceCode && !String(inv.deliveryProvince || '').trim()) {
+    errors.deliveryProvince = 'Vui lòng chọn Tỉnh / Thành phố.'
+  }
+  if (!inv.deliveryWardCode && !String(inv.deliveryWard || '').trim()) {
+    errors.deliveryWard = 'Vui lòng chọn Phường / Xã.'
+  }
+  if (!String(inv.deliveryDetail || '').trim()) {
+    errors.deliveryDetail = 'Vui lòng nhập số nhà, tên đường (địa chỉ cụ thể).'
+  }
+  return errors
+}
+
+const deliveryFieldErrors = computed(() => getDeliveryValidationErrors(currentInvoice.value))
+
+const isDeliveryInfoValid = (inv = currentInvoice.value) => {
+  const e = getDeliveryValidationErrors(inv)
+  return !e.customerName && !e.customerPhone && !e.deliveryProvince && !e.deliveryWard && !e.deliveryDetail
+}
+
+const shouldShowDeliveryError = (field) => {
+  if (!deliveryFieldErrors.value[field]) return false
+  if (field === 'customerPhone' && String(currentInvoice.value?.customerPhone || '').trim().length > 0) {
+    return true
+  }
+  return deliveryValidationTouched.showAll || deliveryValidationTouched[field]
+}
+
+const validateDeliveryBeforeAction = ({ showToastAlert = true, prefix = '' } = {}) => {
+  const errors = getDeliveryValidationErrors(currentInvoice.value)
+  const firstError =
+    errors.customerName ||
+    errors.customerPhone ||
+    errors.deliveryProvince ||
+    errors.deliveryWard ||
+    errors.deliveryDetail
+
+  if (firstError) {
+    deliveryValidationTouched.showAll = true
+    const deliveryEl = document.querySelector('.delivery-info-card')
+    if (deliveryEl) {
+      deliveryEl.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    }
+    if (showToastAlert) {
+      showToast(prefix ? `${prefix}: ${firstError}` : firstError, 'warning')
+    }
+    return false
+  }
+  return true
+}
+
 
 
 
@@ -3783,6 +3911,8 @@ const onDeliveryProvinceChange = async () => {
 
 
   if (!currentInvoice.value) return
+
+  deliveryValidationTouched.deliveryProvince = true
 
 
 
@@ -3848,6 +3978,8 @@ const onDeliveryWardChange = async () => {
 
   if (!currentInvoice.value) return
 
+  deliveryValidationTouched.deliveryWard = true
+
 
 
   const w = deliveryWardsList.value.find(item => String(item.code) === String(currentInvoice.value.deliveryWardCode))
@@ -3888,7 +4020,7 @@ const onDeliveryWardChange = async () => {
 
 const onDeliveryDetailInput = () => {
 
-
+  deliveryValidationTouched.deliveryDetail = true
 
   updateCombinedDeliveryAddress()
 
@@ -8375,7 +8507,7 @@ const buildCustomerDisplaySnapshot = () => {
     cashAmount,
     transferAmount,
     transferContent: transferContentValue,
-    transferQrUrl: transferAmount > 0 ? demoPaymentQrUrl.value : '',
+    transferQrUrl: (transferAmount > 0 && isDeliveryInfoValid(invoice)) ? demoPaymentQrUrl.value : '',
     bankName: 'MB Bank (970422)',
     bankAccount: '0988888888',
     bankAccountName: 'FF T-SHIRT STORE'
@@ -9133,23 +9265,30 @@ const selectPaymentMethod = (method) => {
 
   if (!currentInvoice.value) return
 
-  currentInvoice.value.paymentMethod = method
-
   if (method === 'CHUYEN_KHOAN') {
 
+    if (currentInvoice.value.cart.length === 0) {
+      showToast('Giỏ hàng trống! Vui lòng chọn sản phẩm vào giỏ trước khi tạo mã chuyển khoản.', 'warning')
+      return
+    }
+
+    if (!validateDeliveryBeforeAction({ showToastAlert: true, prefix: 'Chưa thể chuyển khoản' })) {
+      return
+    }
+
+    currentInvoice.value.paymentMethod = method
+
     currentInvoice.value.customerPay = finalTotal.value
-
-    fetchTransferInfoFromApi(finalTotal.value)
-
-    if (!currentInvoice.value.isTransferPaid) startPaymentPolling()
 
     openVietQrModal()
 
   } else if (method === 'TIEN_MAT') {
 
+    currentInvoice.value.paymentMethod = method
+
     stopPaymentPolling()
-  stopMobileScannerSync()
-  stopDirectCameraScan()
+    stopMobileScannerSync()
+    stopDirectCameraScan()
 
     const curPay = currentInvoice.value.customerPay
 
@@ -9161,9 +9300,11 @@ const selectPaymentMethod = (method) => {
 
   } else if (method === 'KET_HOP') {
 
+    currentInvoice.value.paymentMethod = method
+
     initKetHopAmounts()
 
-    if (Number(currentInvoice.value.transferAmount) > 0) {
+    if (Number(currentInvoice.value.transferAmount) > 0 && isDeliveryInfoValid(currentInvoice.value)) {
 
       fetchTransferInfoFromApi(currentInvoice.value.transferAmount)
 
@@ -9172,8 +9313,8 @@ const selectPaymentMethod = (method) => {
     } else {
 
       stopPaymentPolling()
-  stopMobileScannerSync()
-  stopDirectCameraScan()
+      stopMobileScannerSync()
+      stopDirectCameraScan()
 
     }
 
@@ -9187,6 +9328,15 @@ const handleSelectChuyenKhoan = () => {
 
   if (!currentInvoice.value) return
 
+  if (currentInvoice.value.cart.length === 0) {
+    showToast('Giỏ hàng trống! Vui lòng chọn sản phẩm vào giỏ trước khi tạo mã chuyển khoản.', 'warning')
+    return
+  }
+
+  if (!validateDeliveryBeforeAction({ showToastAlert: true, prefix: 'Chưa thể chuyển khoản' })) {
+    return
+  }
+
   currentInvoice.value.paymentMethod = 'CHUYEN_KHOAN'
 
   currentInvoice.value.customerPay = finalTotal.value
@@ -9197,7 +9347,7 @@ const handleSelectChuyenKhoan = () => {
 
 
 
-const openVietQrModal = () => {
+const openVietQrModal = async () => {
 
   if (!currentInvoice.value) return
 
@@ -9209,17 +9359,26 @@ const openVietQrModal = () => {
 
   }
 
-  const amt = transferTargetAmount.value
-
-  fetchTransferInfoFromApi(amt)
-
-  if (!currentInvoice.value?.isTransferPaid) {
-
-    startPaymentPolling()
-
+  if (!validateDeliveryBeforeAction({ showToastAlert: true, prefix: 'Chưa thể mở mã QR' })) {
+    return
   }
 
   showVietQrModal.value = true
+
+  const code = currentInvoice.value.code
+  const amt = transferTargetAmount.value
+
+  if (!currentInvoice.value.isTransferPaid && code) {
+    await api.post(`/api/payment/reset-status/${encodeURIComponent(code)}`).catch(() => {})
+  }
+
+  await fetchTransferInfoFromApi(amt)
+
+  if (showVietQrModal.value && currentInvoice.value?.code === code && !currentInvoice.value?.isTransferPaid) {
+
+    startPaymentPolling(true)
+
+  }
 
 }
 
@@ -10042,7 +10201,7 @@ const confirmTransferPaymentDirect = async () => {
 
 
 
-const startPaymentPolling = () => {
+const startPaymentPolling = (skipImmediateCheck = false) => {
 
 
 
@@ -10052,7 +10211,9 @@ const startPaymentPolling = () => {
 
 
 
-  checkPaymentStatus(false)
+  if (!skipImmediateCheck) {
+    checkPaymentStatus(false)
+  }
   paymentPollingTimer = setInterval(() => {
 
 
@@ -10099,7 +10260,7 @@ const startPaymentPolling = () => {
 
 
 
-  }, 4000)
+  }, 2500)
 
 
 
@@ -10414,15 +10575,13 @@ watch(() => currentInvoice.value?.paymentMethod, (newVal) => {
 
     currentInvoice.value.customerPay = finalTotal.value
 
-    if (currentInvoice.value.cart.length > 0) {
+    if (currentInvoice.value.cart.length > 0 && isDeliveryInfoValid(currentInvoice.value)) {
 
-      fetchTransferInfoFromApi(finalTotal.value)
+      if (!showVietQrModal.value) {
+        openVietQrModal()
+      }
 
-      if (!currentInvoice.value.isTransferPaid) startPaymentPolling()
-
-      openVietQrModal()
-
-    } else {
+    } else if (currentInvoice.value.cart.length === 0) {
 
       showToast('Giỏ hàng trống! Vui lòng chọn sản phẩm vào giỏ trước khi tạo mã chuyển khoản.', 'warning')
 
@@ -10804,90 +10963,8 @@ const handleCheckout = async () => {
 
 
 
-  if (currentInvoice.value.isDelivery) {
-
-
-
-    if (!currentInvoice.value.customerName?.trim() || currentInvoice.value.customerName.trim().toLowerCase() === 'khách lẻ') {
-
-
-
-      showToast('Đơn giao hàng bắt buộc phải có tên người nhận cụ thể (không được để "Khách lẻ")!', 'warning')
-
-
-
-      return
-
-
-
-    }
-
-
-
-    if (!currentInvoice.value.customerPhone?.trim()) {
-
-
-
-      showToast('Vui lòng nhập số điện thoại người nhận khi chọn giao hàng!', 'warning')
-
-
-
-      return
-
-
-
-    }
-
-
-
-    if (!currentInvoice.value.deliveryAddress?.trim()) {
-
-
-
-      showToast('Vui lòng nhập địa chỉ nhận hàng khi chọn giao hàng!', 'warning')
-
-
-
-      return
-
-
-
-    }
-
-
-
-  }
-
-
-
-
-
-
-
-  if (currentInvoice.value.customerPhone?.trim()) {
-
-
-
-    const phone = currentInvoice.value.customerPhone.trim()
-
-
-
-    if (!/^(0[3|5|7|8|9])[0-9]{8}$/.test(phone)) {
-
-
-
-      showToast('Số điện thoại không đúng định dạng 10 số (VD: 0912345678)!', 'warning')
-
-
-
-      return
-
-
-
-    }
-
-
-
+  if (!validateDeliveryBeforeAction({ showToastAlert: true })) {
+    return
   }
 
 
@@ -12521,7 +12598,7 @@ onMounted(async () => {
 
 
 
-            <div v-if="!currentInvoice.customerId" class="pos-form-grid-2">
+            <div v-if="!currentInvoice.customerId || deliveryFieldErrors.customerName || deliveryFieldErrors.customerPhone" class="pos-form-grid-2">
 
 
 
@@ -12545,6 +12622,14 @@ onMounted(async () => {
 
 
 
+                    @input="deliveryValidationTouched.customerName = true"
+
+
+
+                    @blur="deliveryValidationTouched.customerName = true"
+
+
+
                     placeholder="Họ tên người nhận..."
 
 
@@ -12553,7 +12638,17 @@ onMounted(async () => {
 
 
 
+                    :class="{ 'pos-input-error': shouldShowDeliveryError('customerName') }"
+
+
+
                 />
+
+
+
+                <span v-if="shouldShowDeliveryError('customerName')" class="pos-field-error-text">
+                  {{ deliveryFieldErrors.customerName }}
+                </span>
 
 
 
@@ -12577,7 +12672,19 @@ onMounted(async () => {
 
 
 
+                    inputmode="numeric"
+
+
+
                     v-model="currentInvoice.customerPhone"
+
+
+
+                    @input="deliveryValidationTouched.customerPhone = true"
+
+
+
+                    @blur="deliveryValidationTouched.customerPhone = true"
 
 
 
@@ -12589,7 +12696,23 @@ onMounted(async () => {
 
 
 
+                    :class="{
+                      'pos-input-error': shouldShowDeliveryError('customerPhone'),
+                      'pos-input-valid': String(currentInvoice.customerPhone || '').trim() && !deliveryFieldErrors.customerPhone
+                    }"
+
+
+
                 />
+
+
+
+                <span v-if="shouldShowDeliveryError('customerPhone')" class="pos-field-error-text">
+                  {{ deliveryFieldErrors.customerPhone }}
+                </span>
+                <span v-else-if="String(currentInvoice.customerPhone || '').trim() && !deliveryFieldErrors.customerPhone" class="pos-field-valid-text">
+                  ✓ Số điện thoại hợp lệ (10 số)
+                </span>
 
 
 
@@ -12641,6 +12764,10 @@ onMounted(async () => {
 
 
 
+                    :has-error="shouldShowDeliveryError('deliveryProvince')"
+
+
+
                     placeholder="-- Tỉnh / Thành phố --"
 
 
@@ -12654,6 +12781,12 @@ onMounted(async () => {
 
 
                 />
+
+
+
+                <span v-if="shouldShowDeliveryError('deliveryProvince')" class="pos-field-error-text">
+                  {{ deliveryFieldErrors.deliveryProvince }}
+                </span>
 
 
 
@@ -12693,6 +12826,10 @@ onMounted(async () => {
 
 
 
+                    :has-error="shouldShowDeliveryError('deliveryWard')"
+
+
+
                     :disabled="!currentInvoice.deliveryProvinceCode"
 
 
@@ -12710,6 +12847,12 @@ onMounted(async () => {
 
 
                 />
+
+
+
+                <span v-if="shouldShowDeliveryError('deliveryWard')" class="pos-field-error-text">
+                  {{ deliveryFieldErrors.deliveryWard }}
+                </span>
 
 
 
@@ -12753,6 +12896,10 @@ onMounted(async () => {
 
 
 
+                    @blur="deliveryValidationTouched.deliveryDetail = true"
+
+
+
                     placeholder="Số nhà, ngõ, tên đường..."
 
 
@@ -12761,7 +12908,17 @@ onMounted(async () => {
 
 
 
+                    :class="{ 'pos-input-error': shouldShowDeliveryError('deliveryDetail') }"
+
+
+
                 />
+
+
+
+                <span v-if="shouldShowDeliveryError('deliveryDetail')" class="pos-field-error-text">
+                  {{ deliveryFieldErrors.deliveryDetail }}
+                </span>
 
 
 
@@ -13509,25 +13666,25 @@ onMounted(async () => {
 
             <div class="payment-radio-group">
 
-              <label class="radio-item" @click="selectPaymentMethod('TIEN_MAT')">
+              <label class="radio-item" @click.prevent="selectPaymentMethod('TIEN_MAT')">
 
-                <input type="radio" value="TIEN_MAT" v-model="currentInvoice.paymentMethod" />
+                <input type="radio" :checked="currentInvoice.paymentMethod === 'TIEN_MAT'" />
 
                 <span class="radio-text">Tiền mặt</span>
 
               </label>
 
-              <label class="radio-item" @click="selectPaymentMethod('CHUYEN_KHOAN')">
+              <label class="radio-item" @click.prevent="selectPaymentMethod('CHUYEN_KHOAN')">
 
-                <input type="radio" value="CHUYEN_KHOAN" v-model="currentInvoice.paymentMethod" />
+                <input type="radio" :checked="currentInvoice.paymentMethod === 'CHUYEN_KHOAN'" />
 
                 <span class="radio-text">Chuyển khoản</span>
 
               </label>
 
-              <label class="radio-item" @click="selectPaymentMethod('KET_HOP')">
+              <label class="radio-item" @click.prevent="selectPaymentMethod('KET_HOP')">
 
-                <input type="radio" value="KET_HOP" v-model="currentInvoice.paymentMethod" />
+                <input type="radio" :checked="currentInvoice.paymentMethod === 'KET_HOP'" />
 
                 <span class="radio-text">Kết hợp</span>
 
@@ -16351,6 +16508,15 @@ onMounted(async () => {
             <!-- Nút hành động trực tiếp ở cột phải -->
 
             <div class="vietqr-right-actions">
+
+              <button
+                v-if="currentInvoice.isTransferPaid"
+                type="button"
+                class="btn-modal-confirm-paid"
+                @click="closeVietQrModal(); handleCheckout()"
+              >
+                {{ currentInvoice.isDelivery ? 'Xác nhận đặt hàng ngay' : 'Hoàn tất & In hóa đơn' }}
+              </button>
 
               <button type="button" class="btn-modal-back" @click="closeVietQrModal">
 
@@ -31333,6 +31499,52 @@ onMounted(async () => {
   align-items: center;
   gap: 6px;
   flex-wrap: nowrap;
+}
+
+.pos-form-input.pos-input-error {
+  border-color: #ef4444 !important;
+  background-color: #fffafa !important;
+  box-shadow: 0 0 0 3px rgba(239, 68, 68, 0.12) !important;
+}
+
+.pos-form-input.pos-input-valid {
+  border-color: #22c55e !important;
+}
+
+.pos-field-error-text {
+  display: block;
+  margin-top: 4px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: #dc2626;
+  line-height: 1.35;
+}
+
+.pos-field-valid-text {
+  display: block;
+  margin-top: 4px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: #16a34a;
+  line-height: 1.35;
+}
+
+.btn-modal-confirm-paid {
+  padding: 9px 18px;
+  border: none;
+  border-radius: 8px;
+  background: linear-gradient(135deg, #16a34a 0%, #15803d 100%);
+  color: #ffffff;
+  font-size: 0.86rem;
+  font-weight: 700;
+  cursor: pointer;
+  box-shadow: 0 4px 12px rgba(22, 163, 74, 0.25);
+  transition: transform 0.15s ease, opacity 0.15s ease;
+}
+
+.btn-modal-confirm-paid:hover {
+  opacity: 0.94;
+  transform: translateY(-1px);
 }
 </style>
 

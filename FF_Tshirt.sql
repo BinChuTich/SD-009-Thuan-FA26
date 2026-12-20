@@ -166,7 +166,7 @@ CREATE TABLE dot_giam_gia (
     trang_thai INT NOT NULL DEFAULT 1,
     CONSTRAINT CK_dot_giam_gia_phan_tram CHECK (phan_tram_giam IS NULL OR (phan_tram_giam > 0 AND phan_tram_giam <= 100)),
     CONSTRAINT CK_dot_giam_gia_thoi_gian CHECK (ngay_ket_thuc IS NULL OR ngay_bat_dau IS NULL OR ngay_ket_thuc > ngay_bat_dau),
-    CONSTRAINT CK_dot_giam_gia_trang_thai CHECK (trang_thai IN (0,1))
+    CONSTRAINT CK_dot_giam_gia_trang_thai CHECK (trang_thai IN (0,1,2))
 );
 GO
 
@@ -287,7 +287,7 @@ CREATE TABLE phieu_giam_gia (
     CONSTRAINT CK_pgg_hoa_don_toi_thieu CHECK (hoa_don_toi_thieu >= 0),
     CONSTRAINT CK_pgg_so_luong CHECK (so_luong_su_dung >= 0),
     CONSTRAINT CK_pgg_thoi_gian CHECK (ngay_ket_thuc IS NULL OR ngay_bat_dau IS NULL OR ngay_ket_thuc > ngay_bat_dau),
-    CONSTRAINT CK_pgg_trang_thai CHECK (trang_thai IN (0,1))
+    CONSTRAINT CK_pgg_trang_thai CHECK (trang_thai IN (0,1,2))
 );
 GO
 
