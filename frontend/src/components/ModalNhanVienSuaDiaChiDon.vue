@@ -26,6 +26,10 @@ const form = ref({ receiver: '', phone: '', provinceCode: '', province: '', ward
 
 const originalShippingFee = computed(() => Number(props.order?.summary?.shippingFee || 0))
 const isPaid = computed(() => props.order?.paymentHistory?.status === 'Đã thanh toán')
+const isFeeAllowed = computed(() => {
+  if (!isPaid.value) return true
+  return Number(newShippingFee.value) <= Number(originalShippingFee.value)
+})
 const productSubtotal = computed(() => Math.max(0,
   Number(props.order?.summary?.totalPayment || 0) - originalShippingFee.value))
 
@@ -148,10 +152,10 @@ const submit = async () => {
     return showAlert({ title: 'Số điện thoại không hợp lệ', message: 'Số điện thoại người nhận phải đúng định dạng Việt Nam.' })
   }
   await recalculateShipping()
-  if (isPaid.value && newShippingFee.value > originalShippingFee.value) {
+  if (isPaid.value && Number(newShippingFee.value) > Number(originalShippingFee.value)) {
     return showAlert({
       title: 'Không thể đổi địa chỉ', type: 'error',
-      message: 'Đơn đã thanh toán trước nên phí vận chuyển mới không được cao hơn phí đã thanh toán.'
+      message: 'Đơn đã thanh toán trước nên phí vận chuyển mới không được cao hơn phí đã thanh toán (' + originalShippingFee.value.toLocaleString('vi-VN') + 'đ).'
     })
   }
   const accepted = await showConfirm({
@@ -231,13 +235,20 @@ onMounted(async () => { provinces.value = await getProvinces() })
         <div class="field full"><label>Địa chỉ cụ thể</label><input v-model="form.detail" @blur="recalculateShipping" placeholder="Số nhà, ngõ, tên đường..." /></div>
         <div class="field full"><label>Ghi chú bổ sung</label><textarea v-model="form.note" rows="2" /></div>
       </div>
-      <div class="shipping-box">
+      <div v-if="isPaid" class="shipping-box">
+        <span class="shipping-label-with-ghn">Phí giao hàng (đã thanh toán) <GhnLogoBadge :height="16" /></span><b>{{ originalShippingFee.toLocaleString('vi-VN') }}đ</b>
+        <small>{{ calculating ? 'Đang kiểm tra khu vực giao hàng...' : 'Giữ nguyên phí đã thanh toán (phí địa chỉ mới không vượt quá mức đã trả).' }}</small>
+        <small v-if="!isFeeAllowed" class="fee-mismatch-warning">
+          Phí vận chuyển địa chỉ mới ({{ newShippingFee.toLocaleString('vi-VN') }}đ) vượt quá phí đã thanh toán ({{ originalShippingFee.toLocaleString('vi-VN') }}đ). Vui lòng chọn địa chỉ gần hơn.
+        </small>
+      </div>
+      <div v-else class="shipping-box">
         <span class="shipping-label-with-ghn">Phí vận chuyển mới <GhnLogoBadge :height="16" /></span><b>{{ newShippingFee.toLocaleString('vi-VN') }}đ</b>
         <small>{{ calculating ? 'Đang tính phí...' : shippingMessage }}</small>
       </div>
       <footer>
         <button class="cancel" type="button" @click="$emit('update:modelValue', false)">Hủy</button>
-        <button class="save" type="button" :disabled="submitting || calculating" @click="submit">{{ submitting ? 'Đang cập nhật...' : 'Cập nhật địa chỉ' }}</button>
+        <button class="save" type="button" :disabled="submitting || calculating || !isFeeAllowed" @click="submit">{{ submitting ? 'Đang cập nhật...' : 'Cập nhật địa chỉ' }}</button>
       </footer>
     </section>
 
@@ -341,5 +352,10 @@ onMounted(async () => { provinces.value = await getProvinces() })
   align-items: center;
   gap: 6px;
   flex-wrap: nowrap;
+}
+.fee-mismatch-warning {
+  color: #dc2626 !important;
+  font-weight: 600;
+  margin-top: 4px;
 }
 </style>

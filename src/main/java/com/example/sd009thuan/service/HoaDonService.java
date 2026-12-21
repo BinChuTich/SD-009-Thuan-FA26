@@ -9126,7 +9126,7 @@ public class HoaDonService {
         boolean daThanhToan = Integer.valueOf(1).equals(hoaDon.getTrangThaiThanhToan());
         
         if (daThanhToan) {
-            // Đơn đã chuyển khoản / VNPAY: Phí ship mới không được cao hơn phí ship ban đầu
+            // Đơn đã thanh toán trước: Phí ship mới không được cao hơn phí ship ban đầu (giữ nguyên phí đã trả)
             if (phiShipMoi.compareTo(phiShipCu) > 0) {
                 java.text.NumberFormat nf = java.text.NumberFormat.getInstance(new java.util.Locale("vi", "VN"));
                 throw new IllegalArgumentException("Đơn hàng đã thanh toán trước. Phí ship địa chỉ mới (" 

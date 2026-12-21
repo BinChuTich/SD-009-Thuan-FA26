@@ -93,8 +93,8 @@ const isFeeAllowed = computed(() => {
     return true // Đơn COD: đổi địa chỉ bất kỳ, cước tự cập nhật
   }
   if (calculatedFee.value === null) return true
-  // Đơn đã thanh toán: cước mới phải <= cước cũ
-  return calculatedFee.value <= originalShippingFee.value
+  // Đơn đã thanh toán: cước mới phải <= cước đã trả
+  return Number(calculatedFee.value) <= Number(originalShippingFee.value)
 })
 
 // Địa chỉ hiện đang được chọn
@@ -398,9 +398,9 @@ const handleConfirmOrderUpdate = async () => {
   }
 
   // Kiểm tra cước phí cho đơn đã thanh toán
-  if (isPaidOrder.value && calculatedFee.value !== null && calculatedFee.value > originalShippingFee.value) {
+  if (isPaidOrder.value && calculatedFee.value !== null && Number(calculatedFee.value) > Number(originalShippingFee.value)) {
     return showAppAlert(
-      `Phí ship địa chỉ mới (${formatCurrency(calculatedFee.value)}) lớn hơn phí ship ban đầu (${formatCurrency(originalShippingFee.value)}).\n\nĐơn hàng đã thanh toán trước (chuyển khoản / VNPAY) chỉ có thể đổi sang địa chỉ có cước bằng hoặc thấp hơn!`,
+      `Phí ship địa chỉ mới (${formatCurrency(calculatedFee.value)}) lớn hơn phí ship đã thanh toán (${formatCurrency(originalShippingFee.value)}).\n\nĐơn hàng đã thanh toán trước chỉ có thể đổi sang địa chỉ có phí giao hàng bằng hoặc thấp hơn mức đã trả!`,
       'Không thể đổi địa chỉ',
       'error'
     )
@@ -668,51 +668,63 @@ const handleConfirmOrderUpdate = async () => {
 
         <!-- KHU VỰC TÍNH PHÍ SHIP & TỔNG TIỀN THEO ĐỊA CHỈ ĐANG CHỌN (ẢNH MẪU 1) -->
         <div v-if="selectedAddress" class="addr-order-calc-section">
-          <!-- Banner phân biệt COD vs ĐÃ THANH TOÁN -->
-          <div v-if="!isPaidOrder" class="payment-mode-banner cod-mode">
-            <div class="pmb-top-row">
-              <span class="pmb-badge cod-badge">Thanh toán khi nhận hàng</span>
-              <span class="pmb-orig-ship">Phí giao hàng cũ: <strong>{{ formatCurrency(originalShippingFee) }}</strong></span>
+          <!-- Phân biệt COD vs ĐÃ THANH TOÁN -->
+          <template v-if="!isPaidOrder">
+            <div class="payment-mode-banner cod-mode">
+              <div class="pmb-top-row">
+                <span class="pmb-badge cod-badge">Thanh toán khi nhận hàng</span>
+                <span class="pmb-orig-ship">Phí giao hàng cũ: <strong>{{ formatCurrency(originalShippingFee) }}</strong></span>
+              </div>
+              <p class="pmb-desc">
+                Kiểm tra chi phí mới trước khi xác nhận.
+              </p>
             </div>
-            <p class="pmb-desc">
-              Kiểm tra chi phí mới trước khi xác nhận.
-            </p>
-          </div>
 
-          <div v-else class="payment-mode-banner paid-mode">
-            <div class="pmb-top-row">
-              <span class="pmb-badge paid-badge">ĐÃ THANH TOÁN TRƯỚC</span>
-              <span class="pmb-orig-ship">Phí ship đã trả: <strong>{{ formatCurrency(originalShippingFee) }}</strong></span>
+            <!-- Chi tiết cước GHN & Tổng COD -->
+            <div class="shipping-fee-preview-box">
+              <div class="sfp-row">
+                <div class="sfp-left">
+                  <span class="ghn-icon">🚚</span>
+                  <div>
+                    <div class="sfp-title shipping-label-with-ghn">Phí giao hàng mới <GhnLogoBadge :height="16" /></div>
+                    <div class="sfp-sub">{{ loadingShipping ? 'Đang tính cước...' : shippingMessage }}</div>
+                  </div>
+                </div>
+                <div class="sfp-price">
+                  {{ loadingShipping ? '...' : formatCurrency(calculatedFee != null ? calculatedFee : originalShippingFee) }}
+                </div>
+              </div>
+
+              <!-- Tổng COD -->
+              <div class="cod-final-row">
+                <span class="cod-label">Tổng thanh toán khi nhận hàng</span>
+                <strong class="cod-val">{{ formatCurrency(newCodTotal) }}</strong>
+              </div>
             </div>
-            <p class="pmb-desc">
-              Phí ship mới phải <strong>không vượt quá</strong> phí đã trả.
-            </p>
-          </div>
+          </template>
 
-          <!-- Chi tiết cước GHN & Tổng COD -->
-          <div class="shipping-fee-preview-box" :class="{ 'fee-warning-box': !isFeeAllowed }">
+          <div v-else class="shipping-fee-preview-box paid-shipping-box" :class="{ 'fee-warning-box': !isFeeAllowed }">
             <div class="sfp-row">
               <div class="sfp-left">
                 <span class="ghn-icon">🚚</span>
                 <div>
-                  <div class="sfp-title shipping-label-with-ghn">Phí giao hàng mới <GhnLogoBadge :height="16" /></div>
-                  <div class="sfp-sub">{{ loadingShipping ? 'Đang tính cước...' : shippingMessage }}</div>
+                  <div class="sfp-title shipping-label-with-ghn">
+                    Phí giao hàng <GhnLogoBadge :height="16" />
+                    <span class="pmb-badge paid-badge">ĐÃ THANH TOÁN TRƯỚC</span>
+                  </div>
+                  <div class="sfp-sub">
+                    {{ loadingShipping ? 'Đang kiểm tra khu vực giao hàng...' : 'Giữ nguyên phí đã thanh toán (chỉ đổi được sang địa chỉ có phí không vượt quá mức đã trả).' }}
+                  </div>
                 </div>
               </div>
               <div class="sfp-price" :class="{ 'text-red': !isFeeAllowed }">
-                {{ loadingShipping ? '...' : formatCurrency(calculatedFee != null ? calculatedFee : originalShippingFee) }}
+                {{ formatCurrency(originalShippingFee) }}
               </div>
             </div>
 
-            <!-- Tổng COD nếu là đơn COD -->
-            <div v-if="!isPaidOrder" class="cod-final-row">
-              <span class="cod-label">Tổng thanh toán khi nhận hàng</span>
-              <strong class="cod-val">{{ formatCurrency(newCodTotal) }}</strong>
-            </div>
-
-            <!-- Cảnh báo nếu đơn đã thanh toán bị vượt cước -->
+            <!-- Chỉ hiện cảnh báo khi phí địa chỉ mới vượt quá phí đã thanh toán -->
             <div v-if="!isFeeAllowed" class="fee-error-alert">
-              ⚠️ Phí mới {{ formatCurrency(calculatedFee) }} vượt phí đã trả {{ formatCurrency(originalShippingFee) }}. Hãy chọn địa chỉ gần hơn.
+              ⚠️ Địa chỉ mới có phí giao hàng ({{ formatCurrency(calculatedFee) }}) vượt quá mức đã thanh toán ({{ formatCurrency(originalShippingFee) }}). Vui lòng chọn địa chỉ gần hơn.
             </div>
           </div>
 
@@ -1343,6 +1355,11 @@ const handleConfirmOrderUpdate = async () => {
   padding: 9px 12px;
 }
 
+.paid-shipping-box {
+  background-color: #f0fdf4;
+  border-color: #bbf7d0;
+}
+
 .fee-warning-box {
   background-color: #fff1f2;
   border-color: #fecdd3;
@@ -1552,6 +1569,14 @@ const handleConfirmOrderUpdate = async () => {
   padding: 12px 14px;
   border-radius: 11px;
   background: #ffffff;
+}
+.shipping-fee-preview-box.paid-shipping-box {
+  background: #f0fdf4;
+  border-color: #bbf7d0;
+}
+.shipping-fee-preview-box.fee-warning-box {
+  background: #fff1f2;
+  border-color: #fecdd3;
 }
 .sfp-title,
 .cod-label {
