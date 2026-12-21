@@ -1,13 +1,16 @@
 package com.example.sd009thuan.service;
 
+import com.example.sd009thuan.entity.ChiTietHoaDon;
 import com.example.sd009thuan.entity.HinhThucThanhToan;
 import com.example.sd009thuan.entity.HoaDon;
 import com.example.sd009thuan.entity.LichSuHoaDon;
 import com.example.sd009thuan.entity.PhuongThucThanhToan;
+import com.example.sd009thuan.repository.ChiTietHoaDonRepository;
 import com.example.sd009thuan.repository.HinhThucThanhToanRepository;
 import com.example.sd009thuan.repository.HoaDonRepository;
 import com.example.sd009thuan.repository.LichSuHoaDonRepository;
 import com.example.sd009thuan.repository.PhuongThucThanhToanRepository;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -35,6 +38,12 @@ public class MomoPaymentService {
     private final PhuongThucThanhToanRepository phuongThucThanhToanRepository;
     private final HinhThucThanhToanRepository hinhThucThanhToanRepository;
     private final LichSuHoaDonRepository lichSuHoaDonRepository;
+
+    @Autowired(required = false)
+    private ChiTietHoaDonRepository chiTietHoaDonRepository;
+
+    @Autowired(required = false)
+    private EmailService emailService;
 
     @Value("${momo.mode:mock}")
     private String mode;
@@ -154,6 +163,18 @@ public class MomoPaymentService {
             payment.setTrangThai(1);
             hinhThucThanhToanRepository.save(payment);
             saveHistory(order, "Thanh toán MoMo thử nghiệm thành công - Mã giao dịch: " + payment.getMaGiaoDich());
+
+            if (Integer.valueOf(2).equals(order.getLoaiDon()) && emailService != null) {
+                try {
+                    String recipientEmail = order.getEmail();
+                    if (recipientEmail != null && recipientEmail.contains("@")) {
+                        List<ChiTietHoaDon> items = chiTietHoaDonRepository != null
+                                ? chiTietHoaDonRepository.findByIdHoaDon_Id(order.getId())
+                                : List.of();
+                        emailService.sendOrderPlacedEmail(order, items, recipientEmail);
+                    }
+                } catch (Exception ignored) {}
+            }
         }
 
         return Map.of(

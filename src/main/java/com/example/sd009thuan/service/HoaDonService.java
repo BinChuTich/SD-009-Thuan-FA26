@@ -1698,7 +1698,17 @@ public class HoaDonService {
         log.setNguoiThucHien("Khách hàng");
         log.setVaiTroNguoiThucHien("Khách hàng online");
         lichSuHoaDonRepository.save(log);
-        return hoaDonRepository.save(hoaDon);
+        HoaDon saved = hoaDonRepository.save(hoaDon);
+        if ("COD".equals(method) && !"COD".equals(oldMethod) && emailService != null) {
+            try {
+                String recipientEmail = saved.getEmail();
+                if (recipientEmail != null && recipientEmail.contains("@")) {
+                    List<ChiTietHoaDon> items = chiTietHoaDonRepository.findByIdHoaDon_Id(saved.getId());
+                    emailService.sendOrderPlacedEmail(saved, items, recipientEmail);
+                }
+            } catch (Exception ignored) {}
+        }
+        return saved;
     }
 
     private String getSelectedOnlinePaymentCode(HoaDon hoaDon) {
@@ -8909,8 +8919,14 @@ public class HoaDonService {
 
 
 
-        // Gửi email xác nhận đặt hàng online ngay lập tức cho khách hàng
+        // Gửi email xác nhận đặt hàng online:
+        // - Nếu là COD hoặc đã thanh toán sẵn -> gửi ngay khi tạo đơn
+        // - Nếu là thanh toán online trả trước (MoMo / VietQR / VNPAY) và chưa thanh toán -> đợi thanh toán xong mới gửi để trạng thái là "Đã thanh toán"
         try {
+            String selectedPaymentCode = getSelectedOnlinePaymentCode(saved);
+            boolean isOnlinePrepayUnpaid = !"COD".equals(selectedPaymentCode)
+                    && !Integer.valueOf(1).equals(saved.getTrangThaiThanhToan());
+
             String recipientEmail = null;
             if (dto.getEmail() != null && !dto.getEmail().trim().isEmpty()) {
                 recipientEmail = dto.getEmail().trim();
@@ -8920,7 +8936,9 @@ public class HoaDonService {
                 recipientEmail = saved.getEmail().trim();
             }
 
-            if (recipientEmail != null && recipientEmail.contains("@") && emailService != null) {
+            if (isOnlinePrepayUnpaid) {
+                System.out.println("==> [createHoaDonOnline] Chờ khách hoàn tất thanh toán " + selectedPaymentCode + " trước khi gửi email cho đơn " + saved.getMaHoaDon());
+            } else if (recipientEmail != null && recipientEmail.contains("@") && emailService != null) {
                 saved.setEmail(recipientEmail);
                 List<ChiTietHoaDon> items = chiTietHoaDonRepository.findByIdHoaDon_Id(saved.getId());
                 if (items == null || items.isEmpty()) {

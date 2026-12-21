@@ -741,6 +741,7 @@ import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import api from '@/api'
 import { showAlert, showConfirm, showToast } from '@/utils/dialog.js'
 import { getCurrentUser, isAdmin, isInViewMode, getActiveShift, setActiveShift, clearActiveShift } from '@/utils/auth.js'
+import { printShiftReceipt } from '@/utils/printShiftReceipt.js'
 
 const loading = ref(false)
 const historyList = ref([])
@@ -1218,17 +1219,25 @@ async function openReceiptModal(shift) {
     showToast('Ở chế độ xem, bạn chỉ có thể xem biên bản các ca đã kết thúc!', 'warning')
     return
   }
-  try {
-    const [res, summaryRes] = await Promise.all([
+  let baseShift = shift
+  let danhSachHoaDon = Array.isArray(shift.danhSachHoaDon) ? shift.danhSachHoaDon : []
+  if (shift.id) {
+    const [res, summaryRes] = await Promise.allSettled([
       api.get(`/api/lich-su-ca/${shift.id}`),
       api.get(`/api/lich-su-ca/${shift.id}/summary`)
     ])
-    receiptShift.value = {
-      ...(res.data || shift),
-      danhSachHoaDon: summaryRes.data?.danhSachHoaDon || []
+    if (res.status === 'fulfilled' && res.value?.data) {
+      baseShift = res.value.data
     }
-  } catch (e) {
-    receiptShift.value = shift
+    if (summaryRes.status === 'fulfilled' && Array.isArray(summaryRes.value?.data?.danhSachHoaDon)) {
+      danhSachHoaDon = summaryRes.value.data.danhSachHoaDon
+    } else if (Array.isArray(baseShift?.danhSachHoaDon)) {
+      danhSachHoaDon = baseShift.danhSachHoaDon
+    }
+  }
+  receiptShift.value = {
+    ...baseShift,
+    danhSachHoaDon
   }
   showReceiptModal.value = true
 }
@@ -1245,6 +1254,10 @@ async function oldOpenReceiptModalDummy(shift) {
 }
 
 function printReceipt() {
+  if (receiptShift.value) {
+    printShiftReceipt(receiptShift.value)
+    return
+  }
   window.print()
 }
 
@@ -2326,26 +2339,6 @@ onUnmounted(() => {
   background: #0284c7;
   color: #ffffff;
   border-color: #0284c7;
-}
-
-@media print {
-  body * {
-    visibility: hidden;
-  }
-  #print-receipt-area, #print-receipt-area * {
-    visibility: visible;
-  }
-  #print-receipt-area {
-    position: absolute;
-    left: 0;
-    top: 0;
-    width: 100%;
-    margin: 0;
-    padding: 0;
-  }
-  .no-print {
-    display: none !important;
-  }
 }
 
 </style>

@@ -465,6 +465,7 @@ import { useRouter } from 'vue-router'
 import api from '@/api'
 import { getCurrentUser, getRoleCode, setActiveShift, clearActiveShift } from '@/utils/auth.js'
 import { showAlert, showConfirm, showToast } from '@/utils/dialog.js'
+import { printShiftReceipt } from '@/utils/printShiftReceipt.js'
 
 const router = useRouter()
 const currentUser = getCurrentUser()
@@ -934,6 +935,10 @@ async function submitDongCa() {
 
   submittingDongCa.value = true
   try {
+    const fallbackInvoices = Array.isArray(shiftSummary.value?.danhSachHoaDon)
+      ? [...shiftSummary.value.danhSachHoaDon]
+      : []
+
     const res = await api.post('/api/lich-su-ca/dong-ca', {
       id: currentOpenShift.value?.id,
       nhanVienId: currentOpenShift.value?.nhanVien?.id,
@@ -960,7 +965,7 @@ async function submitDongCa() {
     window.dispatchEvent(new CustomEvent('shift-closed', { detail: closedShiftData }))
 
     if (closedShiftData) {
-      openReceiptModal(closedShiftData)
+      await openReceiptModal(closedShiftData, fallbackInvoices)
     }
   } catch (e) {
     showAlert({
@@ -974,20 +979,33 @@ async function submitDongCa() {
 }
 
 // Modal biên bản
-async function openReceiptModal(shift) {
+async function openReceiptModal(shift, fallbackInvoices = []) {
   if (!shift) return
-  try {
-    if (shift.id) {
-      const res = await api.get(`/api/lich-su-ca/${shift.id}`)
-      receiptShift.value = res.data || shift
-    } else {
-      receiptShift.value = shift
+  let baseShift = shift
+  let danhSachHoaDon = Array.isArray(shift.danhSachHoaDon)
+    ? shift.danhSachHoaDon
+    : (Array.isArray(fallbackInvoices) ? fallbackInvoices : [])
+
+  if (shift.id) {
+    const [res, summaryRes] = await Promise.allSettled([
+      api.get(`/api/lich-su-ca/${shift.id}`),
+      api.get(`/api/lich-su-ca/${shift.id}/summary`)
+    ])
+    if (res.status === 'fulfilled' && res.value?.data) {
+      baseShift = res.value.data
     }
-    showReceiptModal.value = true
-  } catch (e) {
-    receiptShift.value = shift
-    showReceiptModal.value = true
+    if (summaryRes.status === 'fulfilled' && Array.isArray(summaryRes.value?.data?.danhSachHoaDon)) {
+      danhSachHoaDon = summaryRes.value.data.danhSachHoaDon
+    } else if (Array.isArray(baseShift?.danhSachHoaDon)) {
+      danhSachHoaDon = baseShift.danhSachHoaDon
+    }
   }
+
+  receiptShift.value = {
+    ...baseShift,
+    danhSachHoaDon
+  }
+  showReceiptModal.value = true
 }
 
 function calculateReceiptExpected(s) {
@@ -1008,6 +1026,10 @@ async function onGlobalShiftOpened() {
 }
 
 function printReceipt() {
+  if (receiptShift.value) {
+    printShiftReceipt(receiptShift.value)
+    return
+  }
   window.print()
 }
 
@@ -2292,26 +2314,6 @@ onUnmounted(() => {
 .auto-handover-tag {
   font-size: 0.78rem;
   color: #64748b;
-}
-
-@media print {
-  body * {
-    visibility: hidden;
-  }
-  #print-receipt-area, #print-receipt-area * {
-    visibility: visible;
-  }
-  #print-receipt-area {
-    position: absolute;
-    left: 0;
-    top: 0;
-    width: 100%;
-    padding: 0;
-    margin: 0;
-  }
-  .no-print {
-    display: none !important;
-  }
 }
 
 /* Hộp nhận bàn giao tự động */

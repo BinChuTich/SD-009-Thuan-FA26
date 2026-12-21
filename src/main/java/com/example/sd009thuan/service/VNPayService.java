@@ -167,6 +167,7 @@ public class VNPayService {
                         result.put("message", "Phiên VNPAY đã bị vô hiệu hóa vì khách hàng đã đổi phương thức thanh toán.");
                         return result;
                     }
+                    boolean wasAlreadyPaid = Integer.valueOf(1).equals(hd.getTrangThaiThanhToan());
                     hd.setTrangThaiThanhToan(1); // 1 = Đã thanh toán
                     hd.setNgayCapNhat(Instant.now());
                     hd.setNguoiCapNhat("Cổng thanh toán VNPAY");
@@ -217,8 +218,19 @@ public class VNPayService {
                         System.err.println("==> Lỗi ghi LichSuHoaDon VNPAY: " + ex.getMessage());
                     }
 
-                    // Thanh toán thành công chỉ cập nhật giao dịch. Email "đã xác nhận đơn"
-                    // chỉ được gửi khi nhân viên thực sự chuyển đơn sang trạng thái Đã xác nhận.
+                    // Thanh toán thành công: gửi email cảm ơn đặt hàng kèm trạng thái Đã thanh toán (VNPAY).
+                    // Email "đã xác nhận đơn" chỉ gửi khi nhân viên chuyển đơn sang trạng thái Đã xác nhận.
+                    if (!wasAlreadyPaid && Integer.valueOf(2).equals(hd.getLoaiDon()) && emailService != null) {
+                        try {
+                            String recipientEmail = hd.getEmail();
+                            if (recipientEmail != null && recipientEmail.contains("@")) {
+                                List<ChiTietHoaDon> items = chiTietHoaDonRepository != null
+                                        ? chiTietHoaDonRepository.findByIdHoaDon_Id(hd.getId())
+                                        : Collections.emptyList();
+                                emailService.sendOrderPlacedEmail(hd, items, recipientEmail);
+                            }
+                        } catch (Exception ignored) {}
+                    }
                 }
             }
 
